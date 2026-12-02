@@ -28,6 +28,7 @@ import {
   KeyStatusSection,
   DailyBookingsSection,
 } from "@/components/admin/AdminComponents";
+import { FingerprintsSection } from "@/components/admin/FingerprintsSection";
 
 export const Route = createFileRoute("/admin")({
   component: AdminDashboard,
@@ -175,19 +176,7 @@ function AdminDashboard() {
 
           {activeTab === "lockers" && <LockerStatusSection />}
 
-          {activeTab === "fingerprints" && (
-            <Card className="panel border-dashed fade-up">
-              <CardContent className="flex flex-col items-center justify-center py-16 text-center">
-                <div className="rounded-full bg-muted/20 p-4 mb-4">
-                  <Fingerprint className="size-8 text-muted-foreground" />
-                </div>
-                <h3 className="text-lg font-semibold">No data available</h3>
-                <p className="text-sm text-muted-foreground mt-2 max-w-md">
-                  Fingerprint data has not been integrated yet.
-                </p>
-              </CardContent>
-            </Card>
-          )}
+          {activeTab === "fingerprints" && <FingerprintsSection />}
         </main>
       </AnimatedSection>
     </AppShell>

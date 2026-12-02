@@ -433,3 +433,13 @@ entrypoint = "./functions/admin-booking-action/index.ts"
 # Specifies static files to be bundled with the function. Supports glob patterns.
 # For example, if you want to serve static HTML pages in your function:
 # static_files = [ "./functions/admin-booking-action/*.html" ]
+
+[functions.fingerprint-admin]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/fingerprint-admin/index.ts"
+
+[functions.iot-gateway]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/iot-gateway/index.ts"
