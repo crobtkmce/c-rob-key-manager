@@ -73,9 +73,12 @@ export interface HardwareDeviceRecord {
   last_heartbeat_at: string | null;
   last_sync_at: string | null;
   firmware_version: string | null;
+  ip_address: string | null;
+  wifi_status: string | null;
+  device_state: string | null;
 }
 
-const DEFAULT_DEVICE_ID = "MAIN_DOOR_1";
+const DEFAULT_DEVICE_ID = "CROB_LOCKER_01";
 const HEARTBEAT_STALE_MS = 60_000;
 
 function computeDeviceOnline(device: HardwareDeviceRecord | null | undefined): boolean {
@@ -167,7 +170,7 @@ export function FingerprintsSection() {
       const { data, error } = await supabase
         .from("hardware_devices")
         .select(
-          "device_id, name, is_active, is_online, current_operation, last_seen_at, last_heartbeat_at, last_sync_at, firmware_version",
+          "device_id, name, is_active, is_online, current_operation, last_seen_at, last_heartbeat_at, last_sync_at, firmware_version, ip_address, wifi_status, device_state",
         )
         .eq("device_id", DEFAULT_DEVICE_ID)
         .maybeSingle();
@@ -459,6 +462,8 @@ export function FingerprintsSection() {
                 {device?.last_sync_at
                   ? formatDistanceToNow(new Date(device.last_sync_at), { addSuffix: true })
                   : "Never"}
+                {device?.ip_address ? ` · IP: ${device.ip_address}` : ""}
+                {device?.wifi_status ? ` · Wi-Fi: ${device.wifi_status}` : ""}
               </p>
             </div>
           </div>

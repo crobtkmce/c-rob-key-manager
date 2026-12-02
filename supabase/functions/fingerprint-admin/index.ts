@@ -62,7 +62,7 @@ serve(async (req) => {
     }
 
     const body = await req.json();
-    const { action, device_id = "MAIN_DOOR_1" } = body;
+    const { action, device_id = "CROB_LOCKER_01" } = body;
 
     if (!action) {
       return jsonResponse({ error: "Missing action" }, 400);

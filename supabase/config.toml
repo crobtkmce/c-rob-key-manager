@@ -443,3 +443,8 @@ entrypoint = "./functions/fingerprint-admin/index.ts"
 enabled = true
 verify_jwt = false
 entrypoint = "./functions/iot-gateway/index.ts"
+
+[functions.locker-device]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/locker-device/index.ts"
