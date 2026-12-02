@@ -3,7 +3,21 @@
 -- Migration: Fingerprint Management, Device Commands & Device Status
 -- ====================================================================
 
--- 1. Extend existing public.hardware_devices with live status tracking
+-- 1. Ensure public.hardware_devices exists (matching 20260928000000_otp_security_remediation.sql)
+--    and extend it with live status tracking columns.
+CREATE TABLE IF NOT EXISTS public.hardware_devices (
+  device_id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  api_key_hash TEXT,
+  is_active BOOLEAN NOT NULL DEFAULT true,
+  last_seen_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.hardware_devices ENABLE ROW LEVEL SECURITY;
+GRANT ALL ON public.hardware_devices TO service_role;
+REVOKE ALL ON public.hardware_devices FROM authenticated, anon;
+
 ALTER TABLE public.hardware_devices
   ADD COLUMN IF NOT EXISTS is_online BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS current_operation TEXT NOT NULL DEFAULT 'idle',
