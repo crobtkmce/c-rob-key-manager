@@ -163,8 +163,13 @@ export function FingerprintsSection() {
   });
 
   // Fetch hardware device status
-  const { data: device, refetch: refetchDevice } = useQuery({
+  const {
+    data: device,
+    error: deviceError,
+    refetch: refetchDevice,
+  } = useQuery({
     queryKey: ["admin_hardware_device", DEFAULT_DEVICE_ID],
+    refetchInterval: 15_000,
     queryFn: async (): Promise<HardwareDeviceRecord | null> => {
       if (!supabase) return null;
       const { data, error } = await supabase
@@ -433,42 +438,65 @@ export function FingerprintsSection() {
           <div className="flex items-center gap-3">
             <div
               className={`size-10 rounded-full flex items-center justify-center shrink-0 ${
-                isOnline ? "bg-emerald-500/15 text-emerald-500" : "bg-destructive/15 text-destructive"
+                deviceError
+                  ? "bg-destructive/15 text-destructive"
+                  : isOnline
+                    ? "bg-emerald-500/15 text-emerald-500"
+                    : "bg-destructive/15 text-destructive"
               }`}
             >
-              {isOnline ? <Wifi className="size-5" /> : <WifiOff className="size-5" />}
+              {deviceError ? (
+                <AlertCircle className="size-5" />
+              ) : isOnline ? (
+                <Wifi className="size-5" />
+              ) : (
+                <WifiOff className="size-5" />
+              )}
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <span className="font-semibold text-sm">
                   {device?.name || "C-ROB Smart Key Locker"} ({device?.device_id || DEFAULT_DEVICE_ID})
                 </span>
-                <Badge variant={isOnline ? "default" : "destructive"} className="text-[10px]">
-                  {isOnline ? "Online" : "Offline"}
-                </Badge>
+                {deviceError ? (
+                  <Badge variant="destructive" className="text-[10px]">
+                    Status Error
+                  </Badge>
+                ) : (
+                  <Badge variant={isOnline ? "default" : "destructive"} className="text-[10px]">
+                    {isOnline ? "Online" : "Offline"}
+                  </Badge>
+                )}
                 {device?.current_operation && device.current_operation !== "idle" && (
                   <Badge variant="secondary" className="text-[10px] capitalize">
                     {device.current_operation}
                   </Badge>
                 )}
               </div>
-              <p className="text-xs text-muted-foreground mt-0.5">
-                Last heartbeat:{" "}
-                {device?.last_heartbeat_at
-                  ? `${formatDistanceToNow(new Date(device.last_heartbeat_at), { addSuffix: true })}`
-                  : "Never"}
-                {" · "}
-                Last sync:{" "}
-                {device?.last_sync_at
-                  ? formatDistanceToNow(new Date(device.last_sync_at), { addSuffix: true })
-                  : "Never"}
-                {device?.ip_address ? ` · IP: ${device.ip_address}` : ""}
-                {device?.wifi_status ? ` · Wi-Fi: ${device.wifi_status}` : ""}
-              </p>
+              {deviceError ? (
+                <p className="text-xs text-destructive mt-0.5">
+                  Failed to fetch device status:{" "}
+                  {deviceError instanceof Error ? deviceError.message : "Database query error"}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Last heartbeat:{" "}
+                  {device?.last_heartbeat_at
+                    ? `${formatDistanceToNow(new Date(device.last_heartbeat_at), { addSuffix: true })}`
+                    : "Never"}
+                  {" · "}
+                  Last sync:{" "}
+                  {device?.last_sync_at
+                    ? formatDistanceToNow(new Date(device.last_sync_at), { addSuffix: true })
+                    : "Never"}
+                  {device?.ip_address ? ` · IP: ${device.ip_address}` : ""}
+                  {device?.wifi_status ? ` · Wi-Fi: ${device.wifi_status}` : ""}
+                </p>
+              )}
             </div>
           </div>
 
-          {!isOnline && (
+          {!deviceError && !isOnline && (
             <div className="flex items-center gap-2 text-xs text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-2">
               <AlertCircle className="size-4 shrink-0" />
               <span>
