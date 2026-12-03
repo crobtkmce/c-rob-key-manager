@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, formatDistanceToNow } from "date-fns";
 import {
   AlertCircle,
   CheckCircle2,
   Fingerprint,
+  HelpCircle,
   Loader2,
   Pencil,
   Plus,
@@ -79,11 +80,43 @@ export interface HardwareDeviceRecord {
 }
 
 const DEFAULT_DEVICE_ID = "CROB_LOCKER_01";
-const HEARTBEAT_STALE_MS = 60_000;
 
-function computeDeviceOnline(device: HardwareDeviceRecord | null | undefined): boolean {
-  if (!device || !device.is_online || !device.last_heartbeat_at) return false;
-  return Date.now() - new Date(device.last_heartbeat_at).getTime() <= HEARTBEAT_STALE_MS;
+type DeviceDisplayStatus = "online" | "offline" | "unknown" | "error";
+type RealtimeConnectionState = "connecting" | "subscribed" | "error" | "disconnected";
+
+function parseValidTimestamp(value: string | null | undefined): Date | null {
+  if (!value || typeof value !== "string") return null;
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+function formatLastSeenRelative(date: Date, nowMs: number): string {
+  const diffMs = Math.max(0, nowMs - date.getTime());
+  if (diffMs < 5_000) return "Just now";
+  return formatDistanceToNow(date, { addSuffix: true, includeSeconds: true });
+}
+
+function isValidHardwareDeviceRecord(record: unknown): record is HardwareDeviceRecord {
+  if (!record || typeof record !== "object") return false;
+  const candidate = record as Partial<HardwareDeviceRecord>;
+  return (
+    typeof candidate.device_id === "string" &&
+    candidate.device_id.length > 0 &&
+    typeof candidate.is_online === "boolean"
+  );
+}
+
+function formatDeviceQueryError(error: unknown): string {
+  if (!error) return "Unable to verify device status.";
+  const msg = error instanceof Error ? error.message : String(error);
+  const lower = msg.toLowerCase();
+  if (lower.includes("permission denied") || lower.includes("rls") || lower.includes("42501")) {
+    return "Permission denied while reading device status. Please verify admin access.";
+  }
+  if (lower.includes("failed to fetch") || lower.includes("network")) {
+    return "Network interruption while contacting Supabase.";
+  }
+  return msg;
 }
 
 async function invokeFingerprintAdmin<T = Record<string, unknown>>(
@@ -136,12 +169,42 @@ export function FingerprintsSection() {
   const [renameValue, setRenameValue] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<FingerprintRecord | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [realtimeStatus, setRealtimeStatus] = useState<RealtimeConnectionState>(
+    supabase ? "connecting" : "error",
+  );
+  const [realtimeError, setRealtimeError] = useState<string | null>(
+    supabase ? null : "Supabase client is not configured.",
+  );
+  const [browserOnline, setBrowserOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true,
+  );
+  const hasSubscribedOnceRef = useRef(false);
 
-  // Periodic tick to re-evaluate heartbeat staleness even without DB events
+  // Periodic UI tick solely to keep relative "Last seen" text fresh (never alters is_online)
   useEffect(() => {
-    const interval = setInterval(() => setNowTick(Date.now()), 15_000);
+    const interval = setInterval(() => setNowTick(Date.now()), 5_000);
     return () => clearInterval(interval);
   }, []);
+
+  // Track browser network connectivity and resynchronize on recovery
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleOnline = () => {
+      setBrowserOnline(true);
+      void queryClient.invalidateQueries({
+        queryKey: ["admin_hardware_device", DEFAULT_DEVICE_ID],
+      });
+    };
+    const handleOffline = () => {
+      setBrowserOnline(false);
+    };
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, [queryClient]);
 
   // Fetch registered fingerprints
   const {
@@ -162,16 +225,18 @@ export function FingerprintsSection() {
     },
   });
 
-  // Fetch hardware device status
+  // Fetch initial hardware device status (authoritative is_online & last_seen_at from Supabase)
   const {
     data: device,
     error: deviceError,
+    isLoading: isLoadingDevice,
     refetch: refetchDevice,
   } = useQuery({
     queryKey: ["admin_hardware_device", DEFAULT_DEVICE_ID],
-    refetchInterval: 15_000,
     queryFn: async (): Promise<HardwareDeviceRecord | null> => {
-      if (!supabase) return null;
+      if (!supabase) {
+        throw new Error("Supabase client is not configured.");
+      }
       const { data, error } = await supabase
         .from("hardware_devices")
         .select(
@@ -180,7 +245,8 @@ export function FingerprintsSection() {
         .eq("device_id", DEFAULT_DEVICE_ID)
         .maybeSingle();
       if (error) throw error;
-      return (data as HardwareDeviceRecord | null) ?? null;
+      if (!data) return null;
+      return isValidHardwareDeviceRecord(data) ? data : null;
     },
   });
 
@@ -200,10 +266,26 @@ export function FingerprintsSection() {
     },
   });
 
-  const isOnline = useMemo(() => {
-    void nowTick;
-    return computeDeviceOnline(device);
-  }, [device, nowTick]);
+  // Authoritative status from Supabase (never computed from a local timer)
+  const deviceStatus: DeviceDisplayStatus = useMemo(() => {
+    if (!supabase || deviceError) return "error";
+    if (!browserOnline || realtimeStatus === "error" || realtimeStatus === "disconnected") {
+      return "unknown";
+    }
+    if (isLoadingDevice || !isValidHardwareDeviceRecord(device)) {
+      return "unknown";
+    }
+    return device.is_online ? "online" : "offline";
+  }, [device, deviceError, isLoadingDevice, browserOnline, realtimeStatus]);
+
+  const isOnline = deviceStatus === "online";
+
+  const rawLastSeen = device?.last_seen_at ?? device?.last_heartbeat_at ?? null;
+  const lastSeenDate = useMemo(() => parseValidTimestamp(rawLastSeen), [rawLastSeen]);
+  const hasInvalidLastSeen = Boolean(rawLastSeen) && lastSeenDate === null;
+
+  const rawLastSync = device?.last_sync_at ?? null;
+  const lastSyncDate = useMemo(() => parseValidTimestamp(rawLastSync), [rawLastSync]);
 
   const activeEnrollCommand = useMemo(() => {
     if (activeEnrollCommandId) {
@@ -225,23 +307,40 @@ export function FingerprintsSection() {
   useEffect(() => {
     if (!supabase) return;
     const client = supabase;
+    hasSubscribedOnceRef.current = false;
+    setRealtimeStatus("connecting");
+    setRealtimeError(null);
 
     const channel = client
-      .channel("admin-fingerprint-realtime")
+      .channel(`admin-fingerprint-realtime-${DEFAULT_DEVICE_ID}`)
+      .on("postgres_changes", { event: "*", schema: "public", table: "fingerprints" }, () => {
+        queryClient.invalidateQueries({ queryKey: ["admin_fingerprints"] });
+      })
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "fingerprints" },
-        () => {
-          queryClient.invalidateQueries({ queryKey: ["admin_fingerprints"] });
+        {
+          event: "*",
+          schema: "public",
+          table: "hardware_devices",
+          filter: `device_id=eq.${DEFAULT_DEVICE_ID}`,
         },
-      )
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public", table: "hardware_devices" },
-        () => {
-          queryClient.invalidateQueries({
-            queryKey: ["admin_hardware_device", DEFAULT_DEVICE_ID],
-          });
+        (payload) => {
+          if (payload.eventType === "DELETE") {
+            queryClient.setQueryData(["admin_hardware_device", DEFAULT_DEVICE_ID], null);
+            return;
+          }
+
+          if (isValidHardwareDeviceRecord(payload.new)) {
+            const incoming = payload.new;
+            queryClient.setQueryData<HardwareDeviceRecord | null>(
+              ["admin_hardware_device", DEFAULT_DEVICE_ID],
+              (prev) => (prev ? { ...prev, ...incoming } : incoming),
+            );
+          } else {
+            queryClient.invalidateQueries({
+              queryKey: ["admin_hardware_device", DEFAULT_DEVICE_ID],
+            });
+          }
         },
       )
       .on(
@@ -283,10 +382,33 @@ export function FingerprintsSection() {
           }
         },
       )
-      .subscribe();
+      .subscribe((status, err) => {
+        if (status === "SUBSCRIBED") {
+          setRealtimeStatus("subscribed");
+          setRealtimeError(null);
+          if (hasSubscribedOnceRef.current) {
+            // Re-fetch latest device state and commands after a Realtime reconnection
+            void queryClient.invalidateQueries({
+              queryKey: ["admin_hardware_device", DEFAULT_DEVICE_ID],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["admin_fingerprints"],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["admin_device_commands", DEFAULT_DEVICE_ID],
+            });
+          }
+          hasSubscribedOnceRef.current = true;
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT") {
+          setRealtimeStatus("error");
+          setRealtimeError(err?.message || "Realtime connection interrupted.");
+        } else if (status === "CLOSED") {
+          setRealtimeStatus("disconnected");
+        }
+      });
 
     return () => {
-      client.removeChannel(channel);
+      void client.removeChannel(channel);
     };
   }, [queryClient]);
 
@@ -438,57 +560,81 @@ export function FingerprintsSection() {
           <div className="flex items-center gap-3">
             <div
               className={`size-10 rounded-full flex items-center justify-center shrink-0 ${
-                deviceError
+                deviceStatus === "error" || deviceStatus === "offline"
                   ? "bg-destructive/15 text-destructive"
-                  : isOnline
+                  : deviceStatus === "online"
                     ? "bg-emerald-500/15 text-emerald-500"
-                    : "bg-destructive/15 text-destructive"
+                    : "bg-amber-500/15 text-amber-500"
               }`}
             >
-              {deviceError ? (
+              {deviceStatus === "error" ? (
                 <AlertCircle className="size-5" />
-              ) : isOnline ? (
+              ) : deviceStatus === "online" ? (
                 <Wifi className="size-5" />
-              ) : (
+              ) : deviceStatus === "offline" ? (
                 <WifiOff className="size-5" />
+              ) : (
+                <HelpCircle className="size-5" />
               )}
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-sm">
-                  {device?.name || "C-ROB Smart Key Locker"} ({device?.device_id || DEFAULT_DEVICE_ID})
+                  {device?.name || "C-ROB Smart Key Locker"} (
+                  {device?.device_id || DEFAULT_DEVICE_ID})
                 </span>
-                {deviceError ? (
-                  <Badge variant="destructive" className="text-[10px]">
-                    Status Error
-                  </Badge>
-                ) : (
-                  <Badge variant={isOnline ? "default" : "destructive"} className="text-[10px]">
-                    {isOnline ? "Online" : "Offline"}
-                  </Badge>
-                )}
-                {device?.current_operation && device.current_operation !== "idle" && (
-                  <Badge variant="secondary" className="text-[10px] capitalize">
-                    {device.current_operation}
+                {deviceStatus === "online" && (
+                  <Badge
+                    variant="outline"
+                    className="text-[10px] font-semibold bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
+                  >
+                    <span className="size-1.5 rounded-full bg-emerald-500 mr-1.5" />
+                    ONLINE
                   </Badge>
                 )}
+                {deviceStatus === "offline" && (
+                  <Badge variant="destructive" className="text-[10px] font-semibold">
+                    <span className="size-1.5 rounded-full bg-white mr-1.5" />
+                    OFFLINE
+                  </Badge>
+                )}
+                {deviceStatus === "unknown" && (
+                  <Badge
+                    variant="outline"
+                    className="text-[10px] font-semibold bg-amber-500/15 text-amber-500 border-amber-500/30"
+                  >
+                    <span className="size-1.5 rounded-full bg-amber-500 mr-1.5" />
+                    UNKNOWN
+                  </Badge>
+                )}
+                {deviceStatus === "error" && (
+                  <Badge variant="destructive" className="text-[10px] font-semibold">
+                    STATUS ERROR
+                  </Badge>
+                )}
+                {deviceStatus !== "error" &&
+                  device?.current_operation &&
+                  device.current_operation !== "idle" && (
+                    <Badge variant="secondary" className="text-[10px] capitalize">
+                      {device.current_operation}
+                    </Badge>
+                  )}
               </div>
-              {deviceError ? (
+              {deviceStatus === "error" ? (
                 <p className="text-xs text-destructive mt-0.5">
-                  Failed to fetch device status:{" "}
-                  {deviceError instanceof Error ? deviceError.message : "Database query error"}
+                  Failed to fetch device status: {formatDeviceQueryError(deviceError)}
                 </p>
               ) : (
                 <p className="text-xs text-muted-foreground mt-0.5">
-                  Last heartbeat:{" "}
-                  {device?.last_heartbeat_at
-                    ? `${formatDistanceToNow(new Date(device.last_heartbeat_at), { addSuffix: true })}`
-                    : "Never"}
+                  Last seen:{" "}
+                  {lastSeenDate
+                    ? `${formatLastSeenRelative(lastSeenDate, nowTick)} (${format(lastSeenDate, "PPp")})`
+                    : hasInvalidLastSeen
+                      ? "Invalid timestamp"
+                      : "Unavailable"}
                   {" · "}
                   Last sync:{" "}
-                  {device?.last_sync_at
-                    ? formatDistanceToNow(new Date(device.last_sync_at), { addSuffix: true })
-                    : "Never"}
+                  {lastSyncDate ? formatDistanceToNow(lastSyncDate, { addSuffix: true }) : "Never"}
                   {device?.ip_address ? ` · IP: ${device.ip_address}` : ""}
                   {device?.wifi_status ? ` · Wi-Fi: ${device.wifi_status}` : ""}
                 </p>
@@ -496,11 +642,25 @@ export function FingerprintsSection() {
             </div>
           </div>
 
-          {!deviceError && !isOnline && (
+          {deviceStatus === "offline" && (
             <div className="flex items-center gap-2 text-xs text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-2">
               <AlertCircle className="size-4 shrink-0" />
               <span>
                 Device is offline. Enrollment and deletion are disabled until ESP32 reconnects.
+              </span>
+            </div>
+          )}
+          {deviceStatus === "unknown" && (
+            <div className="flex items-center gap-2 text-xs text-amber-500 bg-amber-500/10 border border-amber-500/20 rounded-md px-3 py-2">
+              <AlertCircle className="size-4 shrink-0" />
+              <span>
+                {!browserOnline
+                  ? "Browser is offline. Live device status cannot be verified."
+                  : realtimeStatus === "error" || realtimeStatus === "disconnected"
+                    ? `Realtime connection interrupted${realtimeError ? ` (${realtimeError})` : ""}. Status cannot be verified.`
+                    : isLoadingDevice
+                      ? "Verifying device status from Supabase..."
+                      : "Device status is unknown (missing or invalid device record)."}
               </span>
             </div>
           )}
@@ -520,9 +680,10 @@ export function FingerprintsSection() {
                     : "Waiting for fingerprint on locker sensor..."}
                 </h3>
                 <p className="text-xs text-muted-foreground mt-1">
-                  The ESP32 LCD displays <span className="font-mono font-semibold text-foreground">"Register Finger"</span>.
-                  Place the finger on the sensor, remove it when prompted, and place the same finger
-                  again to confirm.
+                  The ESP32 LCD displays{" "}
+                  <span className="font-mono font-semibold text-foreground">"Register Finger"</span>
+                  . Place the finger on the sensor, remove it when prompted, and place the same
+                  finger again to confirm.
                 </p>
                 <p className="text-[11px] text-muted-foreground mt-1 font-mono">
                   Command ID: {activeEnrollCommand.command_id}
@@ -684,16 +845,18 @@ export function FingerprintsSection() {
             </DialogTitle>
             <DialogDescription>
               This will send an enrollment command to the ESP32 smart locker ({DEFAULT_DEVICE_ID}).
-              The locker LCD will display <span className="font-mono font-semibold">"Register Finger"</span>{" "}
-              and wait for two consecutive scans of the same finger.
+              The locker LCD will display{" "}
+              <span className="font-mono font-semibold">"Register Finger"</span> and wait for two
+              consecutive scans of the same finger.
             </DialogDescription>
           </DialogHeader>
           {!isOnline && (
             <div className="rounded-md bg-destructive/10 border border-destructive/20 p-3 text-xs text-destructive flex items-center gap-2">
               <WifiOff className="size-4 shrink-0" />
               <span>
-                The ESP32 device is currently offline. Please connect it to Wi-Fi before starting
-                enrollment.
+                {deviceStatus === "offline"
+                  ? "The ESP32 device is currently offline. Please connect it to Wi-Fi before starting enrollment."
+                  : "The ESP32 device status cannot be verified right now. Please wait for connection recovery before starting enrollment."}
               </span>
             </div>
           )}
@@ -756,10 +919,7 @@ export function FingerprintsSection() {
               >
                 Cancel
               </Button>
-              <Button
-                type="submit"
-                disabled={!renameValue.trim() || renameMutation.isPending}
-              >
+              <Button type="submit" disabled={!renameValue.trim() || renameMutation.isPending}>
                 {renameMutation.isPending && <Loader2 className="size-4 mr-2 animate-spin" />}
                 Save Name
               </Button>

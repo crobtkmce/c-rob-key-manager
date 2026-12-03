@@ -6,7 +6,7 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
 };
 
-const HEARTBEAT_TIMEOUT_MS = 60_000;
+const HEARTBEAT_TIMEOUT_MS = 15_000;
 
 function jsonResponse(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), {
@@ -15,9 +15,14 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
-function isDeviceOnline(device: { is_online?: boolean; last_heartbeat_at?: string | null } | null): boolean {
-  if (!device || !device.is_online || !device.last_heartbeat_at) return false;
-  return Date.now() - new Date(device.last_heartbeat_at).getTime() <= HEARTBEAT_TIMEOUT_MS;
+function isDeviceOnline(
+  device: { is_online?: boolean; last_seen_at?: string | null; last_heartbeat_at?: string | null } | null,
+): boolean {
+  const lastSeen = device?.last_seen_at ?? device?.last_heartbeat_at;
+  if (!device || !device.is_online || !lastSeen) return false;
+  const parsedMs = new Date(lastSeen).getTime();
+  if (Number.isNaN(parsedMs)) return false;
+  return Date.now() - parsedMs <= HEARTBEAT_TIMEOUT_MS;
 }
 
 serve(async (req) => {
