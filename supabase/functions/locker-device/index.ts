@@ -46,6 +46,38 @@ async function generateUniqueFingerprintName(
   return `Fingerprint ${candidateNum}`;
 }
 
+function normalizeRole(rawRole: unknown, fallback = "member"): string {
+  if (typeof rawRole !== "string") return fallback;
+  const lower = rawRole.trim().toLowerCase();
+  if (lower === "admin" || lower === "execom" || lower === "member") {
+    return lower;
+  }
+  return fallback;
+}
+
+async function computeSha256(message: string): Promise<string> {
+  const data = new TextEncoder().encode(message);
+  const hashBuffer = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(hashBuffer))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+async function computeHmacSha256(keyStr: string, message: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    encoder.encode(keyStr),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(message));
+  return Array.from(new Uint8Array(signature))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 function timingSafeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) {
     let diff = 1;
@@ -688,7 +720,7 @@ serve(async (req) => {
 
       const { data: fp, error: fpErr } = await supabaseAdmin
         .from("fingerprints")
-        .select("id, fingerprint_id, name, roll_number, status, enrollment_status")
+        .select("id, fingerprint_id, name, roll_number, status, enrollment_status, user_id")
         .eq("device_id", device_id)
         .eq("fingerprint_id", parsedFpId)
         .maybeSingle();
@@ -702,6 +734,18 @@ serve(async (req) => {
           fp.enrollment_status === "completed" &&
           (fp.status === "execom" || fp.status === "admin")
       );
+
+      let resolvedRole = fp?.status ?? null;
+      if (fp?.user_id) {
+        const { data: prof } = await supabaseAdmin
+          .from("profiles")
+          .select("role")
+          .eq("id", fp.user_id)
+          .maybeSingle();
+        if (prof?.role) {
+          resolvedRole = prof.role;
+        }
+      }
 
       // Update device last_seen
       await supabaseAdmin
@@ -728,10 +772,321 @@ serve(async (req) => {
         fingerprint_id: parsedFpId,
         name: fp?.name ?? null,
         roll_number: fp?.roll_number ?? null,
-        role: fp?.status ?? null,
+        role: resolvedRole,
         status: fp?.status ?? null,
         unlock_duration: authorized ? 5000 : 0,
         message: authorized ? "Authorized fingerprint" : denyMessage,
+      });
+    }
+
+    // ==========================================
+    // 5. OPERATION: validate_otp
+    // ==========================================
+    if (action === "validate_otp") {
+      const otp = typeof payload.otp === "string" ? payload.otp.trim() : "";
+      if (!/^[1-9]{6}$/.test(otp)) {
+        return jsonResponse({ success: false, error: "Invalid OTP format" }, 400);
+      }
+
+      const OTP_HMAC_KEY = Deno.env.get("OTP_HMAC_KEY");
+      const otpLegacy = await computeSha256(otp);
+      const otpHmac = OTP_HMAC_KEY ? await computeHmacSha256(OTP_HMAC_KEY, otp) : otpLegacy;
+
+      const { data: result, error: rpcError } = await supabaseAdmin.rpc(
+        "validate_and_consume_otp",
+        {
+          p_otp_hash: otpHmac,
+          p_legacy_hash: otpLegacy,
+          p_esp32_id: device_id,
+          p_max_failures: 5,
+          p_window_minutes: 5,
+          p_lockout_minutes: 10,
+        }
+      );
+
+      if (rpcError) {
+        console.error("validate_and_consume_otp RPC error:", rpcError);
+        return jsonResponse({ success: false, error: "OTP validation error" }, 500);
+      }
+
+      if (!result || !result.success) {
+        const isLocked = result?.error === "DEVICE_LOCKED";
+        return jsonResponse(
+          {
+            success: false,
+            error: isLocked ? "Too many attempts. Locked." : result?.error || "Invalid or expired OTP",
+            locked_until: result?.locked_until ?? null,
+          },
+          isLocked ? 429 : 401
+        );
+      }
+
+      let holderName = "OTP User";
+      let holderRole = "member";
+      let userId: string | null = null;
+
+      if (result.booking_id) {
+        const { data: booking } = await supabaseAdmin
+          .from("bookings")
+          .select("id, user_id, booker:profiles!user_id(id, full_name, email, role)")
+          .eq("id", result.booking_id)
+          .maybeSingle();
+
+        if (booking?.user_id) {
+          userId = booking.user_id;
+          const booker = (booking as { booker?: { full_name?: string; email?: string; role?: string } })
+            .booker;
+          holderName = booker?.full_name?.trim() || booker?.email || "Member";
+          holderRole = normalizeRole(booker?.role, "member");
+        }
+      }
+
+      return jsonResponse({
+        success: true,
+        booking_id: result.booking_id ?? null,
+        user_id: userId,
+        holder_name: holderName,
+        role: holderRole,
+        unlock_duration: result.unlock_duration || 5000,
+      });
+    }
+
+    // ==========================================
+    // 6. OPERATION: key_session_start
+    // ==========================================
+    if (action === "key_session_start") {
+      const rawMethod =
+        typeof payload.authentication_method === "string"
+          ? payload.authentication_method.trim().toLowerCase()
+          : "";
+      const authMethod = rawMethod === "otp" ? "otp" : rawMethod === "fingerprint" ? "fingerprint" : "";
+
+      if (!authMethod) {
+        return jsonResponse(
+          { error: "Valid authentication_method ('fingerprint' or 'otp') is required" },
+          400
+        );
+      }
+
+      // Check for existing active session on this device (idempotent)
+      const { data: existingActive } = await supabaseAdmin
+        .from("key_sessions")
+        .select("*")
+        .eq("device_id", device_id)
+        .eq("status", "active")
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (existingActive) {
+        return jsonResponse({
+          success: true,
+          already_active: true,
+          session: existingActive,
+        });
+      }
+
+      let resolvedUserId: string | null = null;
+      let resolvedBookingId: string | null = null;
+      let resolvedFingerprintId: number | null = null;
+      let resolvedHolderName = "Unknown";
+      let resolvedRollNumber: string | null = null;
+      let resolvedRole = "member";
+
+      if (authMethod === "fingerprint") {
+        const parsedFpId =
+          typeof payload.fingerprint_id === "number"
+            ? payload.fingerprint_id
+            : Number(payload.fingerprint_id);
+
+        if (!Number.isInteger(parsedFpId) || parsedFpId <= 0) {
+          return jsonResponse(
+            { error: "Valid positive integer fingerprint_id is required for fingerprint sessions" },
+            400
+          );
+        }
+
+        const { data: fp, error: fpErr } = await supabaseAdmin
+          .from("fingerprints")
+          .select("id, fingerprint_id, name, roll_number, status, enrollment_status, user_id")
+          .eq("device_id", device_id)
+          .eq("fingerprint_id", parsedFpId)
+          .maybeSingle();
+
+        if (fpErr) {
+          return jsonResponse({ error: fpErr.message }, 500);
+        }
+
+        const authorized = Boolean(
+          fp &&
+            fp.enrollment_status === "completed" &&
+            (fp.status === "execom" || fp.status === "admin")
+        );
+
+        if (!authorized || !fp) {
+          return jsonResponse(
+            { error: "Fingerprint is not authorized to start a key session" },
+            403
+          );
+        }
+
+        resolvedFingerprintId = fp.fingerprint_id;
+        resolvedHolderName = fp.name?.trim() || `Fingerprint ${fp.fingerprint_id}`;
+        resolvedRollNumber = fp.roll_number?.trim() || `ROLLNO${fp.fingerprint_id}`;
+        resolvedRole = normalizeRole(fp.status, "execom");
+
+        if (fp.user_id) {
+          resolvedUserId = fp.user_id;
+          const { data: prof } = await supabaseAdmin
+            .from("profiles")
+            .select("full_name, role")
+            .eq("id", fp.user_id)
+            .maybeSingle();
+          if (prof?.role) {
+            resolvedRole = normalizeRole(prof.role, resolvedRole);
+          }
+          if ((!fp.name || fp.name === "Unnamed Fingerprint") && prof?.full_name) {
+            resolvedHolderName = prof.full_name.trim();
+          }
+        }
+      } else {
+        // authMethod === "otp"
+        const bookingId =
+          typeof payload.booking_id === "string" && payload.booking_id.trim()
+            ? payload.booking_id.trim()
+            : null;
+
+        if (bookingId) {
+          const { data: booking, error: bErr } = await supabaseAdmin
+            .from("bookings")
+            .select("id, user_id, booker:profiles!user_id(id, full_name, email, role)")
+            .eq("id", bookingId)
+            .maybeSingle();
+
+          if (bErr) {
+            return jsonResponse({ error: bErr.message }, 500);
+          }
+          if (!booking) {
+            return jsonResponse({ error: "Booking not found for OTP session" }, 404);
+          }
+
+          resolvedBookingId = booking.id;
+          resolvedUserId = booking.user_id ?? null;
+          const booker = (booking as { booker?: { full_name?: string; email?: string; role?: string } })
+            .booker;
+          resolvedHolderName = booker?.full_name?.trim() || booker?.email || "Member";
+          resolvedRole = normalizeRole(booker?.role, "member");
+        } else {
+          resolvedHolderName = "OTP User";
+          resolvedRole = "member";
+        }
+      }
+
+      const { data: created, error: insErr } = await supabaseAdmin
+        .from("key_sessions")
+        .insert({
+          device_id,
+          booking_id: resolvedBookingId,
+          current_holder: resolvedUserId,
+          fingerprint_id: resolvedFingerprintId,
+          holder_name: resolvedHolderName,
+          roll_number: resolvedRollNumber,
+          role: resolvedRole,
+          authentication_method: authMethod,
+          started_at: nowIso,
+          status: "active",
+        })
+        .select()
+        .single();
+
+      if (insErr) {
+        // Handle concurrent insert hitting partial unique index idx_key_sessions_one_active_per_device
+        if (insErr.code === "23505") {
+          const { data: concurrentActive } = await supabaseAdmin
+            .from("key_sessions")
+            .select("*")
+            .eq("device_id", device_id)
+            .eq("status", "active")
+            .limit(1)
+            .maybeSingle();
+
+          return jsonResponse({
+            success: true,
+            already_active: true,
+            session: concurrentActive,
+          });
+        }
+        return jsonResponse({ error: insErr.message }, 500);
+      }
+
+      await supabaseAdmin
+        .from("hardware_devices")
+        .update({ is_online: true, last_seen_at: nowIso, last_heartbeat_at: nowIso })
+        .eq("device_id", device_id);
+
+      return jsonResponse({
+        success: true,
+        already_active: false,
+        session: created,
+      });
+    }
+
+    // ==========================================
+    // 7. OPERATION: key_session_end
+    // ==========================================
+    if (action === "key_session_end") {
+      const { data: activeSession, error: findErr } = await supabaseAdmin
+        .from("key_sessions")
+        .select("*")
+        .eq("device_id", device_id)
+        .eq("status", "active")
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (findErr) {
+        return jsonResponse({ error: findErr.message }, 500);
+      }
+
+      if (!activeSession) {
+        return jsonResponse({
+          success: true,
+          already_returned: true,
+          session: null,
+        });
+      }
+
+      const { data: updated, error: updErr } = await supabaseAdmin
+        .from("key_sessions")
+        .update({
+          ended_at: nowIso,
+          status: "completed",
+        })
+        .eq("id", activeSession.id)
+        .eq("status", "active")
+        .select()
+        .maybeSingle();
+
+      if (updErr) {
+        return jsonResponse({ error: updErr.message }, 500);
+      }
+
+      const startedMs = new Date(activeSession.started_at).getTime();
+      const endedMs = new Date(nowIso).getTime();
+      const durationSeconds = Number.isNaN(startedMs)
+        ? 0
+        : Math.max(0, Math.floor((endedMs - startedMs) / 1000));
+
+      await supabaseAdmin
+        .from("hardware_devices")
+        .update({ is_online: true, last_seen_at: nowIso, last_heartbeat_at: nowIso })
+        .eq("device_id", device_id);
+
+      return jsonResponse({
+        success: true,
+        already_returned: false,
+        session: updated ?? { ...activeSession, ended_at: nowIso, status: "completed" },
+        duration_seconds: durationSeconds,
       });
     }
 

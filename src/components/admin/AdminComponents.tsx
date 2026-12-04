@@ -39,7 +39,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { format } from "date-fns";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -63,33 +63,155 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { supabase } from "@/lib/supabase";
 
+function formatKolkataTimestamp(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(date);
+}
+
+function formatDurationHMS(
+  startedAt: string | null | undefined,
+  endedAt?: string | null,
+  nowMs?: number,
+): string {
+  if (!startedAt) return "00:00:00";
+  const startMs = new Date(startedAt).getTime();
+  const endMs = endedAt ? new Date(endedAt).getTime() : (nowMs ?? Date.now());
+  if (Number.isNaN(startMs) || Number.isNaN(endMs)) return "00:00:00";
+  const totalSeconds = Math.max(0, Math.floor((endMs - startMs) / 1000));
+  const hrs = Math.floor(totalSeconds / 3600);
+  const mins = Math.floor((totalSeconds % 3600) / 60);
+  const secs = totalSeconds % 60;
+  return [hrs, mins, secs].map((v) => String(v).padStart(2, "0")).join(":");
+}
+
+function formatRoleLabel(role: string | null | undefined): string {
+  if (!role) return "Member";
+  const lower = role.trim().toLowerCase();
+  if (lower === "execom") return "Execom";
+  if (lower === "admin") return "Admin";
+  if (lower === "member") return "Member";
+  return role;
+}
+
+function formatAuthMethod(method: string | null | undefined, hasBooking?: boolean): string {
+  if (method) {
+    const lower = method.trim().toLowerCase();
+    if (lower === "fingerprint") return "Fingerprint";
+    if (lower === "otp") return "OTP";
+    if (lower === "handover") return "Handover";
+    return method;
+  }
+  return hasBooking ? "OTP" : "Fingerprint";
+}
+
 export function OverviewSection({
   onNavigate,
 }: {
   onNavigate?: (tab: string, filter?: string) => void;
 }) {
-  const { data: currentSession, isLoading: isLoadingSession } = useQuery({
+  const queryClient = useQueryClient();
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  const {
+    data: currentSession,
+    isLoading: isLoadingSession,
+    isError: isSessionError,
+  } = useQuery({
     queryKey: ["admin_current_session"],
     queryFn: async () => {
       if (!supabase) return null;
       const { data, error } = await supabase
         .from("key_sessions")
         .select(
-          "*, holder:profiles!current_holder(id, full_name, role, email), bookings(id, start_time, duration_hours, user_id, booker:profiles!user_id(id, full_name), team_size)",
+          "*, holder:profiles!current_holder(id, full_name, role, email), bookings(id, start_time, duration_hours, user_id, booker:profiles!user_id(id, full_name, role), team_size)",
         )
         .eq("status", "active")
         .order("started_at", { ascending: false })
         .limit(1)
-        .single();
+        .maybeSingle();
 
-      if (error && error.code !== "PGRST116") {
-        console.error(error);
-        return null;
+      if (error) {
+        console.error("Failed to fetch active key session:", error);
+        throw error;
       }
       return data || null;
     },
     refetchInterval: 10000,
   });
+
+  const { data: lastCompletedSession } = useQuery({
+    queryKey: ["admin_last_completed_session"],
+    queryFn: async () => {
+      if (!supabase) return null;
+      const { data, error } = await supabase
+        .from("key_sessions")
+        .select(
+          "*, holder:profiles!current_holder(id, full_name, role, email), bookings(id, start_time, duration_hours, user_id, booker:profiles!user_id(id, full_name, role))",
+        )
+        .eq("status", "completed")
+        .order("ended_at", { ascending: false, nullsFirst: false })
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (error) {
+        console.error("Failed to fetch last completed key session:", error);
+        return null;
+      }
+      return data || null;
+    },
+    refetchInterval: 30000,
+  });
+
+  useEffect(() => {
+    if (!currentSession) return;
+    setNowTick(Date.now());
+    const interval = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(interval);
+  }, [currentSession]);
+
+  useEffect(() => {
+    if (!supabase) return;
+    const client = supabase;
+
+    const invalidateSessions = () => {
+      void queryClient.invalidateQueries({ queryKey: ["admin_current_session"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin_last_completed_session"] });
+    };
+
+    const channel = client
+      .channel("admin-live-key-session")
+      .on("postgres_changes", { event: "*", schema: "public", table: "key_sessions" }, () => {
+        invalidateSessions();
+      })
+      .subscribe((status) => {
+        if (status === "SUBSCRIBED") {
+          invalidateSessions();
+        }
+      });
+
+    const handleOnline = () => invalidateSessions();
+    if (typeof window !== "undefined") {
+      window.addEventListener("online", handleOnline);
+    }
+
+    return () => {
+      if (typeof window !== "undefined") {
+        window.removeEventListener("online", handleOnline);
+      }
+      void client.removeChannel(channel);
+    };
+  }, [queryClient]);
 
   const { data: usersCount, isLoading: isLoadingUsers } = useQuery({
     queryKey: ["admin_users_count"],
@@ -143,51 +265,156 @@ export function OverviewSection({
         className="panel border-primary/20 bg-background/50 fade-up"
         style={{ animationDelay: "0ms" }}
       >
-        <CardHeader>
-          <CardTitle>Current Ongoing Session</CardTitle>
+        <CardHeader className="pb-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 tracking-tight">
+              <Key className="size-5 text-primary" />
+              LIVE KEY SESSION
+            </CardTitle>
+            {currentSession ? (
+              <Badge className="bg-amber-500/15 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20 font-semibold">
+                Status: KEY TAKEN
+              </Badge>
+            ) : (
+              <Badge
+                variant="outline"
+                className="bg-emerald-500/10 text-emerald-500 border-emerald-500/30 font-semibold"
+              >
+                Key Status: KEY NOT TAKEN
+              </Badge>
+            )}
+          </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
           {isLoadingSession ? (
             <div className="animate-pulse text-sm text-muted-foreground">
-              Loading session state...
+              Loading live key session...
+            </div>
+          ) : isSessionError ? (
+            <div className="text-sm text-destructive">
+              Unable to load live key session status. Retrying automatically...
             </div>
           ) : currentSession ? (
-            <div className="space-y-2">
-              <Badge className="bg-green-600 hover:bg-green-600 text-white">Session Active</Badge>
-              <div className="text-sm mt-3 space-y-1">
-                <p>
-                  <span className="font-semibold text-muted-foreground">Source:</span>{" "}
-                  {currentSession.bookings ? "Booking Session" : "Fingerprint Access Session"}
-                </p>
-                <p>
-                  <span className="font-semibold text-muted-foreground">Member:</span>{" "}
-                  {(currentSession.holder as any)?.full_name ||
-                    (currentSession.holder as any)?.email}
-                </p>
-                <p>
-                  <span className="font-semibold text-muted-foreground">Started:</span>{" "}
-                  {format(new Date(currentSession.started_at), "PPp")}
-                </p>
-                {currentSession.bookings && (
-                  <>
-                    <p>
-                      <span className="font-semibold text-muted-foreground">Expected End:</span>{" "}
-                      {format(
-                        addHours(
-                          new Date((currentSession.bookings as any).start_time),
-                          (currentSession.bookings as any).duration_hours,
-                        ),
-                        "PPp",
-                      )}
-                    </p>
-                  </>
-                )}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-sm">
+              <div>
+                <span className="text-xs uppercase tracking-wider text-muted-foreground block">
+                  Current Key Holder
+                </span>
+                <span className="font-semibold text-base">
+                  {currentSession.holder_name ||
+                    (currentSession.holder as any)?.full_name ||
+                    (currentSession.holder as any)?.email ||
+                    "Unknown"}
+                </span>
+              </div>
+              <div>
+                <span className="text-xs uppercase tracking-wider text-muted-foreground block">
+                  Roll Number
+                </span>
+                <span className="font-mono font-semibold">{currentSession.roll_number || "—"}</span>
+              </div>
+              <div>
+                <span className="text-xs uppercase tracking-wider text-muted-foreground block">
+                  Role
+                </span>
+                <span className="font-semibold">
+                  {formatRoleLabel(currentSession.role || (currentSession.holder as any)?.role)}
+                </span>
+              </div>
+              <div>
+                <span className="text-xs uppercase tracking-wider text-muted-foreground block">
+                  Key Taken At
+                </span>
+                <span className="font-medium">
+                  {formatKolkataTimestamp(currentSession.started_at)}
+                </span>
+              </div>
+              <div>
+                <span className="text-xs uppercase tracking-wider text-muted-foreground block">
+                  Session Duration
+                </span>
+                <span className="font-mono font-semibold text-primary">
+                  {formatDurationHMS(currentSession.started_at, null, nowTick)}
+                </span>
+              </div>
+              <div>
+                <span className="text-xs uppercase tracking-wider text-muted-foreground block">
+                  Authentication
+                </span>
+                <span className="font-medium">
+                  {formatAuthMethod(
+                    currentSession.authentication_method,
+                    Boolean(currentSession.bookings),
+                  )}
+                  {currentSession.fingerprint_id != null
+                    ? ` (Fingerprint ID: ${currentSession.fingerprint_id})`
+                    : ""}
+                </span>
               </div>
             </div>
           ) : (
-            <div>
-              <p className="text-destructive font-semibold">No active sessions</p>
-              <p className="text-sm text-muted-foreground mt-1">No sessions currently</p>
+            <div className="space-y-4">
+              <div className="rounded-lg border border-border/50 bg-card/40 p-4">
+                <p className="font-semibold text-sm tracking-wide">NO ACTIVE KEY SESSION</p>
+                <p className="text-xs text-muted-foreground mt-1">
+                  Key Status: KEY NOT TAKEN — The physical key is currently inside the locker.
+                </p>
+              </div>
+
+              {lastCompletedSession && (
+                <div className="rounded-lg border border-border/40 bg-background/40 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Most Recent Completed Session
+                    </span>
+                    <Badge variant="secondary" className="text-[11px]">
+                      Status: KEY RETURNED
+                    </Badge>
+                  </div>
+                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 text-sm">
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Last Key Holder</span>
+                      <span className="font-medium">
+                        {lastCompletedSession.holder_name ||
+                          (lastCompletedSession.holder as any)?.full_name ||
+                          (lastCompletedSession.holder as any)?.email ||
+                          "Unknown"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Roll Number</span>
+                      <span className="font-mono">{lastCompletedSession.roll_number || "—"}</span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Role</span>
+                      <span>
+                        {formatRoleLabel(
+                          lastCompletedSession.role || (lastCompletedSession.holder as any)?.role,
+                        )}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Key Taken At</span>
+                      <span>{formatKolkataTimestamp(lastCompletedSession.started_at)}</span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Key Returned At</span>
+                      <span>{formatKolkataTimestamp(lastCompletedSession.ended_at)}</span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">
+                        Total Session Duration
+                      </span>
+                      <span className="font-mono font-medium">
+                        {formatDurationHMS(
+                          lastCompletedSession.started_at,
+                          lastCompletedSession.ended_at,
+                        )}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </CardContent>
@@ -364,13 +591,25 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
     }) => {
       // 1. Update booking
       if (["confirmed", "entry_only", "cancelled"].includes(status)) {
-        const { data: { session } } = await supabase!.auth.getSession();
-        if (!session) throw new Error('Admin authentication could not be verified.');
+        const {
+          data: { session },
+        } = await supabase!.auth.getSession();
+        if (!session) throw new Error("Admin authentication could not be verified.");
         const { data, error } = await supabase!.functions.invoke("admin-booking-action", {
           body: { id, action: status },
-          headers: { Authorization: 'Bearer ' + session.access_token }
+          headers: { Authorization: "Bearer " + session.access_token },
         });
-        if (error) { let errorMsg = error.message; if (error.context instanceof Response) { try { const errorData = await error.context.clone().json(); errorMsg = errorData.error || errorMsg; } catch (e) {} } throw new Error('Booking approval failed: ' + errorMsg); } if (data?.error) throw new Error('Booking approval failed: ' + data.error);
+        if (error) {
+          let errorMsg = error.message;
+          if (error.context instanceof Response) {
+            try {
+              const errorData = await error.context.clone().json();
+              errorMsg = errorData.error || errorMsg;
+            } catch (e) {}
+          }
+          throw new Error("Booking approval failed: " + errorMsg);
+        }
+        if (data?.error) throw new Error("Booking approval failed: " + data.error);
       } else {
         const { error: updateError } = await supabase!
           .from("bookings")
@@ -510,17 +749,17 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
                 </TableRow>
               ) : (
                 filtered.map((b: any) => {
-                    const isProcessing = processingId === b.id;
-                    const bStart = new Date(b.start_time).getTime();
-                    const bEnd = bStart + b.duration_hours * 3600000;
-                    const isOverlapping = bookings?.some((other: any) => {
-                      if (other.id === b.id || other.status !== "confirmed") return false;
-                      const oStart = new Date(other.start_time).getTime();
-                      const oEnd = oStart + other.duration_hours * 3600000;
-                      return bStart < oEnd && bEnd > oStart;
-                    });
+                  const isProcessing = processingId === b.id;
+                  const bStart = new Date(b.start_time).getTime();
+                  const bEnd = bStart + b.duration_hours * 3600000;
+                  const isOverlapping = bookings?.some((other: any) => {
+                    if (other.id === b.id || other.status !== "confirmed") return false;
+                    const oStart = new Date(other.start_time).getTime();
+                    const oEnd = oStart + other.duration_hours * 3600000;
+                    return bStart < oEnd && bEnd > oStart;
+                  });
 
-                    return (
+                  return (
                     <TableRow key={b.id}>
                       <TableCell>
                         <div className="font-medium">{format(new Date(b.start_time), "PPP")}</div>
@@ -587,54 +826,57 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
                         <TableCell>
                           <div className="flex flex-wrap items-center gap-1.5">
                             {b.status === "pending" && (
-                                <>
-                                  {!isOverlapping ? (
-                                    <Button
-                                      variant="default"
-                                      size="sm"
-                                      className="h-7 text-[11px] px-2 bg-green-600 hover:bg-green-700 text-white border-0"
-                                      onClick={() => handleAction(b, "confirmed")}
-                                      disabled={isProcessing}
-                                    >
-                                      {isProcessing && updateBooking.variables?.status === "confirmed" ? (
-                                        <RefreshCw className="mr-1 size-3 animate-spin" />
-                                      ) : (
-                                        <CheckCircle className="mr-1 size-3" />
-                                      )}
-                                      Approve
-                                    </Button>
-                                  ) : (
-                                    <Button
-                                      variant="default"
-                                      size="sm"
-                                      className="h-7 text-[11px] px-2 bg-green-600 hover:bg-green-700 text-white border-0"
-                                      onClick={() => handleAction(b, "entry_only")}
-                                      disabled={isProcessing}
-                                    >
-                                      {isProcessing && updateBooking.variables?.status === "entry_only" ? (
-                                        <RefreshCw className="mr-1 size-3 animate-spin" />
-                                      ) : (
-                                        <CheckCircle className="mr-1 size-3" />
-                                      )}
-                                      Give Entry
-                                    </Button>
-                                  )}
+                              <>
+                                {!isOverlapping ? (
                                   <Button
                                     variant="default"
                                     size="sm"
-                                    className="h-7 text-[11px] px-2 bg-destructive hover:bg-destructive/90 text-destructive-foreground border-0"
-                                    onClick={() => handleAction(b, "cancelled")}
+                                    className="h-7 text-[11px] px-2 bg-green-600 hover:bg-green-700 text-white border-0"
+                                    onClick={() => handleAction(b, "confirmed")}
                                     disabled={isProcessing}
                                   >
-                                    {isProcessing && updateBooking.variables?.status === "cancelled" ? (
+                                    {isProcessing &&
+                                    updateBooking.variables?.status === "confirmed" ? (
                                       <RefreshCw className="mr-1 size-3 animate-spin" />
                                     ) : (
-                                      <XCircle className="mr-1 size-3" />
+                                      <CheckCircle className="mr-1 size-3" />
                                     )}
-                                    Reject
+                                    Approve
                                   </Button>
-                                </>
-                              )}
+                                ) : (
+                                  <Button
+                                    variant="default"
+                                    size="sm"
+                                    className="h-7 text-[11px] px-2 bg-green-600 hover:bg-green-700 text-white border-0"
+                                    onClick={() => handleAction(b, "entry_only")}
+                                    disabled={isProcessing}
+                                  >
+                                    {isProcessing &&
+                                    updateBooking.variables?.status === "entry_only" ? (
+                                      <RefreshCw className="mr-1 size-3 animate-spin" />
+                                    ) : (
+                                      <CheckCircle className="mr-1 size-3" />
+                                    )}
+                                    Give Entry
+                                  </Button>
+                                )}
+                                <Button
+                                  variant="default"
+                                  size="sm"
+                                  className="h-7 text-[11px] px-2 bg-destructive hover:bg-destructive/90 text-destructive-foreground border-0"
+                                  onClick={() => handleAction(b, "cancelled")}
+                                  disabled={isProcessing}
+                                >
+                                  {isProcessing &&
+                                  updateBooking.variables?.status === "cancelled" ? (
+                                    <RefreshCw className="mr-1 size-3 animate-spin" />
+                                  ) : (
+                                    <XCircle className="mr-1 size-3" />
+                                  )}
+                                  Reject
+                                </Button>
+                              </>
+                            )}
 
                             {b.status === "confirmed" && (
                               <>
