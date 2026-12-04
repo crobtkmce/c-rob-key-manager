@@ -97,60 +97,160 @@ serve(async (req) => {
         );
       }
 
-      const { data: activeCmds } = await supabaseAdmin
-        .from("device_commands")
-        .select("command_id, command_type, status")
-        .eq("device_id", device_id)
-        .in("status", ["pending", "processing"]);
+      const { data: rpcResult, error: rpcErr } = await supabaseAdmin.rpc(
+        "enqueue_priority_enroll_command",
+        {
+          p_device_id: device_id,
+          p_requested_by: user.id,
+        }
+      );
 
-      if (activeCmds && activeCmds.length > 0) {
+      if (rpcErr || !rpcResult) {
         return jsonResponse(
-          { error: "Another command is already pending or processing on this device." },
+          { error: rpcErr?.message || "Failed to create priority enrollment command" },
+          500
+        );
+      }
+
+      if (rpcResult.already_active) {
+        return jsonResponse(
+          {
+            error: "A fingerprint registration is already in progress on this device.",
+            command: rpcResult.command,
+          },
           409
         );
       }
 
-      const { data: command, error: cmdErr } = await supabaseAdmin
-        .from("device_commands")
-        .insert({
-          device_id,
-          command_type: "ENROLL_FINGERPRINT",
-          payload: {
-            lcd_message: "Register Finger",
-            requested_by: user.id,
-          },
-          status: "pending",
-          created_by: user.id,
-        })
-        .select()
-        .single();
-
-      if (cmdErr || !command) {
-        return jsonResponse({ error: cmdErr?.message || "Failed to create enrollment command" }, 500);
-      }
+      const command = rpcResult.command;
 
       await supabaseAdmin.from("audit_logs").insert({
         action: "fingerprint_enroll_requested",
         user_id: user.id,
       });
 
-      return jsonResponse({ success: true, command });
+      return jsonResponse({
+        success: true,
+        command,
+        superseded_count: rpcResult.superseded_count ?? 0,
+        interrupted_count: rpcResult.interrupted_count ?? 0,
+      });
     }
 
     // ==========================================
-    // ACTION: rename
+    // ACTION: rename / update_metadata (name and/or roll_number)
     // ==========================================
-    if (action === "rename") {
-      const { id, name } = body;
-      const trimmedName = typeof name === "string" ? name.trim() : "";
+    if (action === "rename" || action === "update_metadata") {
+      const { id, name, fingerprint_name, roll_number, rollNumber } = body;
+      if (!id || typeof id !== "string") {
+        return jsonResponse({ error: "Valid fingerprint id is required" }, 400);
+      }
 
-      if (!id || !trimmedName || trimmedName.length > 64) {
-        return jsonResponse({ error: "Valid fingerprint id and name (1-64 chars) are required" }, 400);
+      const rawName = fingerprint_name !== undefined ? fingerprint_name : name;
+      const rawRoll = roll_number !== undefined ? roll_number : rollNumber;
+      const hasName = rawName !== undefined;
+      const hasRoll = rawRoll !== undefined;
+
+      if (!hasName && !hasRoll) {
+        return jsonResponse({ error: "At least one of name or roll_number is required" }, 400);
+      }
+
+      const updates: Record<string, string> = {};
+
+      if (hasName) {
+        const trimmedName = typeof rawName === "string" ? rawName.trim() : "";
+        if (!trimmedName || trimmedName.length > 64) {
+          return jsonResponse({ error: "Valid fingerprint name (1-64 chars) is required" }, 400);
+        }
+        updates.name = trimmedName;
+      }
+
+      if (hasRoll) {
+        const trimmedRoll = typeof rawRoll === "string" ? rawRoll.trim() : "";
+        if (!trimmedRoll || trimmedRoll.length > 64) {
+          return jsonResponse({ error: "Valid roll_number (1-64 chars) is required" }, 400);
+        }
+        updates.roll_number = trimmedRoll;
+      }
+
+      const { data: existingFp, error: fetchErr } = await supabaseAdmin
+        .from("fingerprints")
+        .select("id, device_id, fingerprint_id, name, roll_number")
+        .eq("id", id)
+        .maybeSingle();
+
+      if (fetchErr || !existingFp) {
+        return jsonResponse({ error: fetchErr?.message || "Fingerprint not found" }, 404);
+      }
+
+      if (updates.roll_number) {
+        const { data: deviceRows, error: dupCheckErr } = await supabaseAdmin
+          .from("fingerprints")
+          .select("id, roll_number")
+          .eq("device_id", existingFp.device_id)
+          .neq("id", id);
+
+        if (dupCheckErr) {
+          return jsonResponse({ error: dupCheckErr.message }, 500);
+        }
+
+        const normalizedTarget = updates.roll_number.toLowerCase();
+        const duplicate = (deviceRows ?? []).some(
+          (row) => typeof row.roll_number === "string" && row.roll_number.trim().toLowerCase() === normalizedTarget
+        );
+
+        if (duplicate) {
+          return jsonResponse(
+            { error: `Roll number "${updates.roll_number}" is already assigned to another fingerprint.` },
+            409
+          );
+        }
       }
 
       const { data: fingerprint, error: updErr } = await supabaseAdmin
         .from("fingerprints")
-        .update({ name: trimmedName })
+        .update(updates)
+        .eq("id", id)
+        .select()
+        .single();
+
+      if (updErr || !fingerprint) {
+        const status = updErr?.code === "23505" ? 409 : 400;
+        return jsonResponse(
+          {
+            error:
+              updErr?.code === "23505"
+                ? "Roll number is already assigned to another fingerprint."
+                : updErr?.message || "Failed to update fingerprint",
+          },
+          status
+        );
+      }
+
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `fingerprint_updated:${fingerprint.fingerprint_id}:${fingerprint.name}:${fingerprint.roll_number}`,
+        user_id: user.id,
+      });
+
+      return jsonResponse({ success: true, fingerprint });
+    }
+
+    // ==========================================
+    // ACTION: set_status (activate / deactivate without sensor communication)
+    // ==========================================
+    if (action === "set_status") {
+      const { id, status } = body;
+      const allowedStatuses = ["execom", "admin", "inactive", "revoked"];
+      if (!id || typeof status !== "string" || !allowedStatuses.includes(status)) {
+        return jsonResponse(
+          { error: "Valid fingerprint id and status (execom, admin, inactive, revoked) are required" },
+          400
+        );
+      }
+
+      const { data: fingerprint, error: updErr } = await supabaseAdmin
+        .from("fingerprints")
+        .update({ status })
         .eq("id", id)
         .select()
         .single();
@@ -160,11 +260,47 @@ serve(async (req) => {
       }
 
       await supabaseAdmin.from("audit_logs").insert({
-        action: `fingerprint_renamed:${fingerprint.fingerprint_id}:${trimmedName}`,
+        action: `fingerprint_status_${status}:${fingerprint.fingerprint_id}`,
         user_id: user.id,
       });
 
       return jsonResponse({ success: true, fingerprint });
+    }
+
+    // ==========================================
+    // ACTION: recover_delete (cleanup DB record after confirmed sensor deletion)
+    // ==========================================
+    if (action === "recover_delete") {
+      const { id } = body;
+      if (!id) {
+        return jsonResponse({ error: "Missing fingerprint record id" }, 400);
+      }
+
+      const { data: fp } = await supabaseAdmin
+        .from("fingerprints")
+        .select("*")
+        .eq("id", id)
+        .maybeSingle();
+
+      if (!fp) {
+        return jsonResponse({ success: true, already_deleted: true });
+      }
+
+      const { error: delErr } = await supabaseAdmin
+        .from("fingerprints")
+        .delete()
+        .eq("id", id);
+
+      if (delErr) {
+        return jsonResponse({ error: delErr.message }, 500);
+      }
+
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `fingerprint_delete_recovered:${fp.fingerprint_id}`,
+        user_id: user.id,
+      });
+
+      return jsonResponse({ success: true, recovered: true, fingerprint_id: fp.fingerprint_id });
     }
 
     // ==========================================
@@ -307,14 +443,20 @@ serve(async (req) => {
         return jsonResponse({ error: "Command not found" }, 404);
       }
 
-      if (cmd.status === "completed" || cmd.status === "failed") {
+      if (
+        cmd.status === "completed" ||
+        cmd.status === "failed" ||
+        cmd.status === "cancelled" ||
+        cmd.status === "superseded"
+      ) {
         return jsonResponse({ error: "Command already finalized" }, 400);
       }
 
       await supabaseAdmin
         .from("device_commands")
         .update({
-          status: "failed",
+          status: "cancelled",
+          progress_stage: "failed",
           error_message: "Cancelled by administrator",
           completed_at: new Date().toISOString(),
         })

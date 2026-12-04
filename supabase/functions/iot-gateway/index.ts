@@ -333,9 +333,10 @@ serve(async (req) => {
 
       const { data: commands, error: cmdErr } = await supabaseAdmin
         .from("device_commands")
-        .select("command_id, device_id, command_type, payload, status, created_at")
+        .select("command_id, device_id, command_type, payload, status, priority, progress_stage, created_at")
         .eq("device_id", esp32_id)
         .eq("status", "pending")
+        .order("priority", { ascending: false })
         .order("created_at", { ascending: true })
         .limit(10);
 
@@ -430,13 +431,36 @@ serve(async (req) => {
           });
         }
 
+        const { data: existingSlot } = await supabaseAdmin
+          .from("fingerprints")
+          .select("id, name, roll_number, enrollment_status")
+          .eq("device_id", esp32_id)
+          .eq("fingerprint_id", fingerprint_id)
+          .maybeSingle();
+
+        const assignedName =
+          existingSlot?.enrollment_status === "completed" &&
+          typeof existingSlot.name === "string" &&
+          existingSlot.name.trim().length > 0 &&
+          existingSlot.name.trim() !== "Unnamed Fingerprint"
+            ? existingSlot.name.trim()
+            : "Unnamed Fingerprint";
+
+        const assignedRollNumber =
+          existingSlot?.enrollment_status === "completed" &&
+          typeof existingSlot.roll_number === "string" &&
+          existingSlot.roll_number.trim().length > 0
+            ? existingSlot.roll_number.trim()
+            : `ROLLNO${fingerprint_id}`;
+
         const { data: fp, error: fpErr } = await supabaseAdmin
           .from("fingerprints")
           .upsert(
             {
               fingerprint_id,
               device_id: esp32_id,
-              name: "Unnamed Fingerprint",
+              name: assignedName,
+              roll_number: assignedRollNumber,
               status: "execom",
               enrollment_status: "completed",
             },
@@ -577,7 +601,7 @@ serve(async (req) => {
     if (action === "fetch_authorized_fingerprints") {
       const { data: fingerprints, error: fpErr } = await supabaseAdmin
         .from("fingerprints")
-        .select("fingerprint_id, name, status, enrollment_status")
+        .select("fingerprint_id, name, roll_number, status, enrollment_status")
         .eq("device_id", esp32_id)
         .eq("enrollment_status", "completed")
         .eq("status", "execom")
@@ -610,7 +634,7 @@ serve(async (req) => {
 
       const { data: fp } = await supabaseAdmin
         .from("fingerprints")
-        .select("id, fingerprint_id, name, status, enrollment_status")
+        .select("id, fingerprint_id, name, roll_number, status, enrollment_status")
         .eq("device_id", esp32_id)
         .eq("fingerprint_id", fingerprint_id)
         .maybeSingle();
@@ -642,6 +666,7 @@ serve(async (req) => {
           authorized: true,
           fingerprint_id: fp.fingerprint_id,
           name: fp.name,
+          roll_number: fp.roll_number,
           status: fp.status,
           unlock_duration: 5000,
         }),
@@ -658,7 +683,7 @@ serve(async (req) => {
 
       const { data: dbFingerprints, error: fpErr } = await supabaseAdmin
         .from("fingerprints")
-        .select("id, fingerprint_id, name, status, enrollment_status")
+        .select("id, fingerprint_id, name, roll_number, status, enrollment_status")
         .eq("device_id", esp32_id)
         .eq("enrollment_status", "completed")
         .order("fingerprint_id", { ascending: true });

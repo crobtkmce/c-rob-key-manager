@@ -10,6 +10,42 @@ function jsonResponse(body: unknown, status = 200) {
   });
 }
 
+async function generateUniqueFingerprintName(
+  supabaseAdmin: ReturnType<typeof createClient>,
+  deviceId: string,
+): Promise<string> {
+  const { data: existingRows } = await supabaseAdmin
+    .from("fingerprints")
+    .select("name")
+    .eq("device_id", deviceId);
+
+  const usedNumbers = new Set<number>();
+  const usedNamesLower = new Set<string>();
+
+  for (const row of existingRows ?? []) {
+    if (typeof row?.name === "string") {
+      const trimmed = row.name.trim();
+      usedNamesLower.add(trimmed.toLowerCase());
+      const match = /^Fingerprint\s+(\d+)$/i.exec(trimmed);
+      if (match) {
+        const num = Number(match[1]);
+        if (Number.isInteger(num) && num > 0) {
+          usedNumbers.add(num);
+        }
+      }
+    }
+  }
+
+  let candidateNum = 1;
+  while (
+    usedNumbers.has(candidateNum) ||
+    usedNamesLower.has(`fingerprint ${candidateNum}`)
+  ) {
+    candidateNum++;
+  }
+  return `Fingerprint ${candidateNum}`;
+}
+
 function timingSafeEqual(a: string, b: string): boolean {
   if (a.length !== b.length) {
     let diff = 1;
@@ -128,12 +164,35 @@ serve(async (req) => {
         return jsonResponse({ error: updErr.message }, 500);
       }
 
+      // Check if an active processing command has a cancellation request or priority enroll is pending
+      const [{ data: cancelTargets }, { data: priorityEnroll }] = await Promise.all([
+        supabaseAdmin
+          .from("device_commands")
+          .select("command_id")
+          .eq("device_id", device_id)
+          .eq("status", "processing")
+          .not("cancel_requested_at", "is", null),
+        supabaseAdmin
+          .from("device_commands")
+          .select("command_id")
+          .eq("device_id", device_id)
+          .eq("command_type", "ENROLL_FINGERPRINT")
+          .eq("status", "pending")
+          .limit(1)
+          .maybeSingle(),
+      ]);
+
+      const cancelCommandIds = (cancelTargets ?? []).map((c) => c.command_id);
+
       return jsonResponse({
         success: true,
         device_id,
         is_online: true,
         last_seen: nowIso,
         server_time: nowIso,
+        cancel_requested: cancelCommandIds.length > 0,
+        cancel_command_ids: cancelCommandIds,
+        priority_enroll_pending: Boolean(priorityEnroll),
       });
     }
 
@@ -146,12 +205,13 @@ serve(async (req) => {
         .update({ is_online: true, last_seen_at: nowIso, last_heartbeat_at: nowIso })
         .eq("device_id", device_id);
 
-      // Fetch next pending command
+      // Fetch next pending command ordered by priority DESC, then FIFO
       const { data: nextCmd, error: fetchErr } = await supabaseAdmin
         .from("device_commands")
-        .select("command_id, device_id, command_type, payload, status, created_at")
+        .select("command_id, device_id, command_type, payload, status, priority, progress_stage, created_at")
         .eq("device_id", device_id)
         .eq("status", "pending")
+        .order("priority", { ascending: false })
         .order("created_at", { ascending: true })
         .limit(1)
         .maybeSingle();
@@ -161,21 +221,61 @@ serve(async (req) => {
       }
 
       if (!nextCmd) {
+        const { data: cancelTargets } = await supabaseAdmin
+          .from("device_commands")
+          .select("command_id")
+          .eq("device_id", device_id)
+          .eq("status", "processing")
+          .not("cancel_requested_at", "is", null);
+
         return jsonResponse({
           success: true,
           has_command: false,
           command: null,
           commands: [],
+          cancel_requested: (cancelTargets ?? []).length > 0,
+          cancel_command_ids: (cancelTargets ?? []).map((c) => c.command_id),
         });
+      }
+
+      // If claiming a priority ENROLL_FINGERPRINT, finalize any stale processing commands with cancel_requested_at
+      if (nextCmd.command_type === "ENROLL_FINGERPRINT") {
+        const { data: interruptedCmds } = await supabaseAdmin
+          .from("device_commands")
+          .update({
+            status: "cancelled",
+            error_message: "Interrupted by priority fingerprint registration",
+            completed_at: nowIso,
+          })
+          .eq("device_id", device_id)
+          .eq("status", "processing")
+          .neq("command_id", nextCmd.command_id)
+          .select("command_id, command_type, payload");
+
+        for (const ic of interruptedCmds ?? []) {
+          if (ic.command_type === "DELETE_FINGERPRINT" && ic.payload?.record_id) {
+            await supabaseAdmin
+              .from("fingerprints")
+              .update({ enrollment_status: "completed" })
+              .eq("id", ic.payload.record_id)
+              .eq("enrollment_status", "deleting");
+          }
+        }
       }
 
       // Atomically mark as processing so it is never re-delivered on subsequent polls
       const { data: claimedCmd, error: claimErr } = await supabaseAdmin
         .from("device_commands")
-        .update({ status: "processing", acknowledged_at: nowIso })
+        .update({
+          status: "processing",
+          acknowledged_at: nowIso,
+          ...(nextCmd.command_type === "ENROLL_FINGERPRINT" ? { progress_stage: "started" } : {}),
+        })
         .eq("command_id", nextCmd.command_id)
         .eq("status", "pending")
-        .select("command_id, device_id, command_type, payload, status, created_at, acknowledged_at")
+        .select(
+          "command_id, device_id, command_type, payload, status, priority, progress_stage, created_at, acknowledged_at"
+        )
         .maybeSingle();
 
       if (claimErr) {
@@ -205,19 +305,86 @@ serve(async (req) => {
         })
         .eq("device_id", device_id);
 
+      const formattedCommand = {
+        id: claimedCmd.command_id,
+        type: claimedCmd.command_type,
+        payload: claimedCmd.payload ?? {},
+        command_id: claimedCmd.command_id,
+        command_type: claimedCmd.command_type,
+        device_id: claimedCmd.device_id,
+        status: claimedCmd.status,
+        priority: claimedCmd.priority,
+        progress_stage: claimedCmd.progress_stage,
+        created_at: claimedCmd.created_at,
+        acknowledged_at: claimedCmd.acknowledged_at,
+      };
+
       return jsonResponse({
         success: true,
         has_command: true,
-        command: claimedCmd,
-        commands: [claimedCmd],
+        command: formattedCommand,
+        commands: [formattedCommand],
       });
+    }
+
+    // ==========================================
+    // 2b. OPERATION: command_progress (optional granular stage update)
+    // ==========================================
+    if (action === "command_progress") {
+      const command_id = payload.command_id ?? payload.id;
+      const { progress_stage } = payload;
+      const allowedStages = [
+        "requested",
+        "interrupting",
+        "started",
+        "first_scan",
+        "second_scan",
+        "saving",
+        "completed",
+        "failed",
+      ];
+
+      if (!command_id || typeof progress_stage !== "string" || !allowedStages.includes(progress_stage)) {
+        return jsonResponse({ error: "Valid command_id and progress_stage are required" }, 400);
+      }
+
+      const { data: updatedCmd, error: progErr } = await supabaseAdmin
+        .from("device_commands")
+        .update({ progress_stage })
+        .eq("command_id", command_id)
+        .eq("device_id", device_id)
+        .in("status", ["pending", "processing"])
+        .select("command_id, status, progress_stage")
+        .maybeSingle();
+
+      if (progErr) {
+        return jsonResponse({ error: progErr.message }, 500);
+      }
+      if (!updatedCmd) {
+        return jsonResponse({ error: "Active command not found or already finalized" }, 404);
+      }
+
+      await supabaseAdmin
+        .from("hardware_devices")
+        .update({ is_online: true, last_seen_at: nowIso, last_heartbeat_at: nowIso })
+        .eq("device_id", device_id);
+
+      return jsonResponse({ success: true, command: updatedCmd });
     }
 
     // ==========================================
     // 3. OPERATION: command_result
     // ==========================================
     if (action === "command_result") {
-      const { command_id, success, message = "", fingerprint_id } = payload;
+      const command_id = payload.command_id ?? payload.id;
+      const success = payload.success;
+      const message =
+        typeof payload.message === "string"
+          ? payload.message
+          : typeof payload.error_message === "string"
+            ? payload.error_message
+            : "";
+      const fingerprint_id = payload.fingerprint_id ?? payload.result?.fingerprint_id;
 
       if (!command_id || typeof success !== "boolean") {
         return jsonResponse({ error: "Missing command_id or success boolean" }, 400);
@@ -237,6 +404,17 @@ serve(async (req) => {
         return jsonResponse({ error: "Command not found for this device" }, 404);
       }
 
+      // Guard against stale superseded/cancelled commands mutating state
+      if (cmd.status === "superseded" || cmd.status === "cancelled") {
+        return jsonResponse({
+          success: false,
+          ignored: true,
+          command_id,
+          status: cmd.status,
+          message: `Command was already ${cmd.status}`,
+        });
+      }
+
       let savedFingerprint: unknown = null;
 
       if (success) {
@@ -250,38 +428,194 @@ serve(async (req) => {
             );
           }
 
-          const { data: fp, error: fpErr } = await supabaseAdmin
+          const { data: existingSlot } = await supabaseAdmin
             .from("fingerprints")
-            .upsert(
-              {
-                fingerprint_id: parsedFpId,
-                device_id,
-                name: "Unnamed Fingerprint",
-                status: "execom",
-                enrollment_status: "completed",
-              },
-              { onConflict: "device_id,fingerprint_id" }
-            )
-            .select()
-            .single();
+            .select("id, name, roll_number, enrollment_status")
+            .eq("device_id", device_id)
+            .eq("fingerprint_id", parsedFpId)
+            .maybeSingle();
 
-          if (fpErr) {
-            return jsonResponse({ error: fpErr.message }, 500);
+          const assignedName =
+            existingSlot?.enrollment_status === "completed" &&
+            typeof existingSlot.name === "string" &&
+            existingSlot.name.trim().length > 0 &&
+            existingSlot.name.trim() !== "Unnamed Fingerprint"
+              ? existingSlot.name.trim()
+              : await generateUniqueFingerprintName(supabaseAdmin, device_id);
+
+          const assignedRollNumber =
+            existingSlot?.enrollment_status === "completed" &&
+            typeof existingSlot.roll_number === "string" &&
+            existingSlot.roll_number.trim().length > 0
+              ? existingSlot.roll_number.trim()
+              : `ROLLNO${parsedFpId}`;
+
+          let fp: Record<string, unknown> | null = null;
+          let fpErr: { message: string } | null = null;
+
+          // Retry once on transient DB error so sensor-stored templates are not lost
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const res = await supabaseAdmin
+              .from("fingerprints")
+              .upsert(
+                {
+                  fingerprint_id: parsedFpId,
+                  device_id,
+                  name: assignedName,
+                  roll_number: assignedRollNumber,
+                  status: "execom",
+                  enrollment_status: "completed",
+                },
+                { onConflict: "device_id,fingerprint_id" }
+              )
+              .select()
+              .single();
+
+            if (!res.error && res.data) {
+              fp = res.data as Record<string, unknown>;
+              fpErr = null;
+              break;
+            }
+            fpErr = res.error ?? { message: "Unknown database upsert error" };
           }
+
+          if (fpErr || !fp) {
+            const errMsg = `SENSOR_STORED_DB_FAILED: Template stored in sensor slot #${parsedFpId}, but database insert failed (${fpErr?.message ?? "unknown error"}). Run Sync or re-verify.`;
+            await supabaseAdmin
+              .from("device_commands")
+              .update({
+                status: "failed",
+                progress_stage: "failed",
+                error_message: errMsg,
+                result: {
+                  fingerprint_id: parsedFpId,
+                  sensor_stored: true,
+                  db_synced: false,
+                  recovery_needed: true,
+                  assigned_name: assignedName,
+                },
+                completed_at: nowIso,
+              })
+              .eq("command_id", command_id);
+
+            await supabaseAdmin
+              .from("hardware_devices")
+              .update({
+                is_online: true,
+                current_operation: "idle",
+                last_seen_at: nowIso,
+                last_heartbeat_at: nowIso,
+              })
+              .eq("device_id", device_id);
+
+            return jsonResponse(
+              {
+                error: errMsg,
+                recovery_needed: true,
+                fingerprint_id: parsedFpId,
+              },
+              500
+            );
+          }
+
           savedFingerprint = fp;
         } else if (cmd.command_type === "DELETE_FINGERPRINT") {
           const targetFpId =
             typeof fingerprint_id === "number"
               ? fingerprint_id
               : Number(fingerprint_id ?? cmd.payload?.fingerprint_id);
-          if (Number.isInteger(targetFpId) && targetFpId > 0) {
+          const targetRecordId =
+            typeof cmd.payload?.record_id === "string" ? cmd.payload.record_id : null;
+
+          let delErr: { message: string } | null = null;
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const query = supabaseAdmin.from("fingerprints").delete().eq("device_id", device_id);
+            const res = targetRecordId
+              ? await query.eq("id", targetRecordId)
+              : Number.isInteger(targetFpId) && targetFpId > 0
+                ? await query.eq("fingerprint_id", targetFpId)
+                : { error: { message: "Missing target fingerprint_id or record_id" } };
+
+            if (!res.error) {
+              delErr = null;
+              break;
+            }
+            delErr = res.error;
+          }
+
+          if (delErr) {
+            const errMsg = `SENSOR_DELETED_DB_FAILED: Template deleted from sensor slot #${targetFpId}, but database deletion failed (${delErr.message}). Use Force Cleanup in dashboard.`;
             await supabaseAdmin
-              .from("fingerprints")
-              .delete()
-              .eq("device_id", device_id)
-              .eq("fingerprint_id", targetFpId);
+              .from("device_commands")
+              .update({
+                status: "failed",
+                progress_stage: "failed",
+                error_message: errMsg,
+                result: {
+                  fingerprint_id: Number.isInteger(targetFpId) ? targetFpId : null,
+                  record_id: targetRecordId,
+                  sensor_deleted: true,
+                  db_deleted: false,
+                  recovery_needed: true,
+                },
+                completed_at: nowIso,
+              })
+              .eq("command_id", command_id);
+
+            await supabaseAdmin
+              .from("hardware_devices")
+              .update({
+                is_online: true,
+                current_operation: "idle",
+                last_seen_at: nowIso,
+                last_heartbeat_at: nowIso,
+              })
+              .eq("device_id", device_id);
+
+            return jsonResponse(
+              {
+                error: errMsg,
+                recovery_needed: true,
+                fingerprint_id: targetFpId,
+              },
+              500
+            );
           }
         } else if (cmd.command_type === "SYNC_FINGERPRINTS") {
+          const rawSensorIds = Array.isArray(payload.sensor_ids)
+            ? payload.sensor_ids
+            : Array.isArray(payload.result?.sensor_ids)
+              ? payload.result.sensor_ids
+              : [];
+          const validSensorIds = rawSensorIds
+            .map((id: unknown) => Number(id))
+            .filter((id: number) => Number.isInteger(id) && id > 0);
+
+          if (validSensorIds.length > 0) {
+            const { data: dbRows } = await supabaseAdmin
+              .from("fingerprints")
+              .select("fingerprint_id")
+              .eq("device_id", device_id);
+
+            const dbIdSet = new Set((dbRows ?? []).map((r) => r.fingerprint_id));
+            for (const sid of validSensorIds) {
+              if (!dbIdSet.has(sid)) {
+                const recoveredName = await generateUniqueFingerprintName(supabaseAdmin, device_id);
+                await supabaseAdmin.from("fingerprints").upsert(
+                  {
+                    fingerprint_id: sid,
+                    device_id,
+                    name: recoveredName,
+                    roll_number: `ROLLNO${sid}`,
+                    status: "execom",
+                    enrollment_status: "completed",
+                  },
+                  { onConflict: "device_id,fingerprint_id" }
+                );
+              }
+            }
+          }
+
           await supabaseAdmin
             .from("hardware_devices")
             .update({ last_sync_at: nowIso })
@@ -292,6 +626,7 @@ serve(async (req) => {
           .from("device_commands")
           .update({
             status: "completed",
+            progress_stage: "completed",
             result: {
               fingerprint_id: fingerprint_id ?? null,
               message: message || "Success",
@@ -312,6 +647,7 @@ serve(async (req) => {
           .from("device_commands")
           .update({
             status: "failed",
+            progress_stage: "failed",
             error_message: message || "Command failed on device",
             completed_at: nowIso,
           })
@@ -352,7 +688,7 @@ serve(async (req) => {
 
       const { data: fp, error: fpErr } = await supabaseAdmin
         .from("fingerprints")
-        .select("id, fingerprint_id, name, status, enrollment_status")
+        .select("id, fingerprint_id, name, roll_number, status, enrollment_status")
         .eq("device_id", device_id)
         .eq("fingerprint_id", parsedFpId)
         .maybeSingle();
@@ -362,7 +698,9 @@ serve(async (req) => {
       }
 
       const authorized = Boolean(
-        fp && fp.enrollment_status === "completed" && fp.status === "execom"
+        fp &&
+          fp.enrollment_status === "completed" &&
+          (fp.status === "execom" || fp.status === "admin")
       );
 
       // Update device last_seen
@@ -371,19 +709,29 @@ serve(async (req) => {
         .update({ is_online: true, last_seen_at: nowIso, last_heartbeat_at: nowIso })
         .eq("device_id", device_id);
 
+      let denyMessage = "Fingerprint not registered";
+      if (fp) {
+        if (fp.enrollment_status !== "completed") {
+          denyMessage = `Access denied: enrollment status is '${fp.enrollment_status}'`;
+        } else if (fp.status === "inactive") {
+          denyMessage = "Access denied: fingerprint is inactive";
+        } else if (fp.status === "revoked") {
+          denyMessage = "Access denied: fingerprint is revoked";
+        } else if (!authorized) {
+          denyMessage = `Access denied: status is '${fp.status}'`;
+        }
+      }
+
       return jsonResponse({
         success: true,
         authorized,
         fingerprint_id: parsedFpId,
         name: fp?.name ?? null,
+        roll_number: fp?.roll_number ?? null,
         role: fp?.status ?? null,
         status: fp?.status ?? null,
         unlock_duration: authorized ? 5000 : 0,
-        message: authorized
-          ? "Authorized ExeCom fingerprint"
-          : fp
-            ? `Access denied: status is '${fp.status}'`
-            : "Fingerprint not registered",
+        message: authorized ? "Authorized fingerprint" : denyMessage,
       });
     }
 

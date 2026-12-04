@@ -133,6 +133,7 @@ After displaying `"Register Finger"` on the I2C LCD and completing the 2-step `A
     "fingerprint_id": 4,
     "device_id": "MAIN_DOOR_1",
     "name": "Unnamed Fingerprint",
+    "roll_number": "ROLLNO4",
     "status": "execom",
     "enrollment_status": "completed",
     "created_at": "2026-12-02T12:00:18.200Z"
@@ -197,6 +198,7 @@ Called whenever `finger.fingerFastSearch()` returns a matched `fingerID`. Grants
   "authorized": true,
   "fingerprint_id": 4,
   "name": "Unnamed Fingerprint",
+  "roll_number": "ROLLNO4",
   "status": "execom",
   "unlock_duration": 5000
 }
@@ -220,6 +222,7 @@ Called whenever `finger.fingerFastSearch()` returns a matched `fingerID`. Grants
     {
       "fingerprint_id": 1,
       "name": "ExeCom Lead",
+      "roll_number": "ROLLNO1",
       "status": "execom",
       "enrollment_status": "completed"
     }
@@ -258,7 +261,7 @@ Called whenever `finger.fingerFastSearch()` returns a matched `fingerID`. Grants
 - **Auth**: `Authorization: Bearer <admin_supabase_jwt>`
 - **Actions**:
   - `{ "action": "enroll", "device_id": "MAIN_DOOR_1" }`
-  - `{ "action": "rename", "id": "<uuid>", "name": "Alice (Secretary)" }`
+  - `{ "action": "rename", "id": "<uuid>", "name": "Alice (Secretary)", "roll_number": "CS23B001" }` (either or both `name` and `roll_number` may be provided)
   - `{ "action": "delete", "id": "<uuid>" }`
   - `{ "action": "sync", "device_id": "MAIN_DOOR_1" }`
   - `{ "action": "cancel_command", "command_id": "<uuid>" }`

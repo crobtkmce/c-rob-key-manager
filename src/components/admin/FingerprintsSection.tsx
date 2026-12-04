@@ -45,6 +45,7 @@ export interface FingerprintRecord {
   fingerprint_id: number;
   device_id: string;
   name: string;
+  roll_number: string;
   status: "execom" | "admin" | "revoked" | "inactive";
   enrollment_status: "pending" | "completed" | "failed" | "deleting";
   created_at: string;
@@ -56,7 +57,11 @@ export interface DeviceCommandRecord {
   device_id: string;
   command_type: "ENROLL_FINGERPRINT" | "DELETE_FINGERPRINT" | "SYNC_FINGERPRINTS";
   payload: Record<string, unknown>;
-  status: "pending" | "processing" | "completed" | "failed";
+  status: "pending" | "processing" | "completed" | "failed" | "cancelled" | "superseded";
+  priority?: number;
+  superseded_by?: string | null;
+  cancel_requested_at?: string | null;
+  progress_stage?: string | null;
   result: Record<string, unknown> | null;
   error_message: string | null;
   created_at: string;
@@ -104,6 +109,115 @@ function isValidHardwareDeviceRecord(record: unknown): record is HardwareDeviceR
     candidate.device_id.length > 0 &&
     typeof candidate.is_online === "boolean"
   );
+}
+
+const ENROLL_PROGRESS_STEPS = [
+  "Registration requested",
+  "Waiting for ESP32",
+  "Interrupting current operation",
+  "Fingerprint registration started",
+  "Waiting for first scan",
+  "Waiting for second scan",
+  "Saving fingerprint",
+  "Registration result",
+  "ESP32 normal mode",
+] as const;
+
+function getEnrollProgressDetails(
+  cmd: DeviceCommandRecord | null,
+  device: HardwareDeviceRecord | null | undefined,
+  isRequesting: boolean,
+): { stepIndex: number; title: string; description: string } {
+  if (isRequesting && !cmd) {
+    return {
+      stepIndex: 0,
+      title: "Registration requested...",
+      description: "Sending high-priority fingerprint registration command to Supabase.",
+    };
+  }
+  if (!cmd) {
+    return {
+      stepIndex: 0,
+      title: "Registration requested",
+      description: "Preparing fingerprint registration.",
+    };
+  }
+
+  if (cmd.status === "pending") {
+    const isInterrupting =
+      cmd.progress_stage === "interrupting" ||
+      cmd.payload?.["interrupt_active"] === true ||
+      Boolean(
+        device?.current_operation &&
+        device.current_operation !== "idle" &&
+        device.current_operation !== "enrolling",
+      );
+
+    if (isInterrupting) {
+      return {
+        stepIndex: 2,
+        title: "Interrupting current operation...",
+        description:
+          "Priority registration requested. Waiting for ESP32 to interrupt its current task and begin registration.",
+      };
+    }
+
+    return {
+      stepIndex: 1,
+      title: "Waiting for ESP32...",
+      description: "High-priority registration queued. Waiting for ESP32 to pick up the command.",
+    };
+  }
+
+  if (cmd.status === "processing") {
+    switch (cmd.progress_stage) {
+      case "first_scan":
+        return {
+          stepIndex: 4,
+          title: "Waiting for first scan...",
+          description: "Place the finger firmly on the locker fingerprint sensor.",
+        };
+      case "second_scan":
+        return {
+          stepIndex: 5,
+          title: "Waiting for second scan...",
+          description: "Remove finger and place the same finger again to confirm.",
+        };
+      case "saving":
+        return {
+          stepIndex: 6,
+          title: "Saving fingerprint...",
+          description: "Storing fingerprint template on sensor and syncing with Supabase.",
+        };
+      case "started":
+      default:
+        return {
+          stepIndex: 3,
+          title: "Fingerprint registration started",
+          description:
+            'ESP32 LCD displays "Register Finger". Place finger on the sensor, remove when prompted, and place again to confirm.',
+        };
+    }
+  }
+
+  if (cmd.status === "completed") {
+    const returnedNormal = device?.current_operation === "idle";
+    return {
+      stepIndex: returnedNormal ? 8 : 7,
+      title: returnedNormal
+        ? "Registration completed — ESP32 returned to normal mode"
+        : "Registration completed",
+      description: returnedNormal
+        ? "Fingerprint template saved and ESP32 is back in idle/normal operation."
+        : "Fingerprint template saved. Waiting for ESP32 to return to idle mode.",
+    };
+  }
+
+  return {
+    stepIndex: 7,
+    title: cmd.status === "cancelled" ? "Registration cancelled" : "Registration failed",
+    description: cmd.error_message || "Sensor timeout or fingerprint mismatch.",
+  };
 }
 
 function formatDeviceQueryError(error: unknown): string {
@@ -167,6 +281,8 @@ export function FingerprintsSection() {
   const [activeEnrollCommandId, setActiveEnrollCommandId] = useState<string | null>(null);
   const [renameTarget, setRenameTarget] = useState<FingerprintRecord | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [rollNumberValue, setRollNumberValue] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FingerprintRecord | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [realtimeStatus, setRealtimeStatus] = useState<RealtimeConnectionState>(
@@ -364,8 +480,13 @@ export function FingerprintsSection() {
               );
               setActiveEnrollCommandId(null);
               queryClient.invalidateQueries({ queryKey: ["admin_fingerprints"] });
-            } else if (cmd.status === "failed") {
-              toast.error(cmd.error_message || "Fingerprint enrollment failed.");
+            } else if (cmd.status === "failed" || cmd.status === "cancelled") {
+              toast.error(
+                cmd.error_message ||
+                  (cmd.status === "cancelled"
+                    ? "Fingerprint enrollment cancelled."
+                    : "Fingerprint enrollment failed."),
+              );
               setActiveEnrollCommandId(null);
             }
           } else if (cmd.command_type === "DELETE_FINGERPRINT") {
@@ -432,21 +553,88 @@ export function FingerprintsSection() {
   });
 
   const renameMutation = useMutation({
-    mutationFn: async ({ id, name }: { id: string; name: string }) => {
+    mutationFn: async ({
+      id,
+      name,
+      roll_number,
+    }: {
+      id: string;
+      name: string;
+      roll_number: string;
+    }) => {
       return await invokeFingerprintAdmin<{ success: boolean; fingerprint: FingerprintRecord }>({
         action: "rename",
         id,
         name,
+        roll_number,
+      });
+    },
+    onSuccess: (res) => {
+      setRenameTarget(null);
+      setRenameValue("");
+      setRollNumberValue("");
+      setEditError(null);
+      if (res?.fingerprint) {
+        queryClient.setQueryData<FingerprintRecord[]>(["admin_fingerprints"], (prev) =>
+          prev ? prev.map((fp) => (fp.id === res.fingerprint.id ? res.fingerprint : fp)) : prev,
+        );
+      }
+      queryClient.invalidateQueries({ queryKey: ["admin_fingerprints"] });
+      toast.success("Fingerprint details updated.");
+    },
+    onError: (err: Error) => {
+      const msg = err.message || "Failed to update fingerprint details.";
+      setEditError(msg);
+      toast.error(msg);
+    },
+  });
+
+  const toggleStatusMutation = useMutation({
+    mutationFn: async ({
+      id,
+      status,
+    }: {
+      id: string;
+      status: "execom" | "admin" | "inactive" | "revoked";
+    }) => {
+      return await invokeFingerprintAdmin<{ success: boolean; fingerprint: FingerprintRecord }>({
+        action: "set_status",
+        id,
+        status,
+      });
+    },
+    onSuccess: (res) => {
+      if (res?.fingerprint) {
+        queryClient.setQueryData<FingerprintRecord[]>(["admin_fingerprints"], (prev) =>
+          prev ? prev.map((fp) => (fp.id === res.fingerprint.id ? res.fingerprint : fp)) : prev,
+        );
+      }
+      queryClient.invalidateQueries({ queryKey: ["admin_fingerprints"] });
+      toast.success(
+        res?.fingerprint?.status === "inactive"
+          ? "Fingerprint deactivated."
+          : "Fingerprint activated.",
+      );
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || "Failed to update fingerprint status.");
+    },
+  });
+
+  const recoverDeleteMutation = useMutation({
+    mutationFn: async (id: string) => {
+      return await invokeFingerprintAdmin<{ success: boolean }>({
+        action: "recover_delete",
+        id,
       });
     },
     onSuccess: () => {
-      setRenameTarget(null);
-      setRenameValue("");
       queryClient.invalidateQueries({ queryKey: ["admin_fingerprints"] });
-      toast.success("Fingerprint renamed.");
+      queryClient.invalidateQueries({ queryKey: ["admin_device_commands", DEFAULT_DEVICE_ID] });
+      toast.success("Database record cleaned up after confirmed sensor deletion.");
     },
     onError: (err: Error) => {
-      toast.error(err.message || "Failed to rename fingerprint.");
+      toast.error(err.message || "Failed to clean up database record.");
     },
   });
 
@@ -668,54 +856,112 @@ export function FingerprintsSection() {
       </Card>
 
       {/* Active Enrollment Waiting Banner */}
-      {isEnrolling && activeEnrollCommand && (
+      {(isEnrolling || enrollMutation.isPending) && (
         <Card className="panel border-primary/40 bg-primary/5">
-          <CardContent className="p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-            <div className="flex items-start gap-3">
-              <Loader2 className="size-6 text-primary animate-spin shrink-0 mt-0.5" />
-              <div>
-                <h3 className="font-semibold text-sm text-primary">
-                  {activeEnrollCommand.status === "pending"
-                    ? "Waiting for ESP32 to pick up enrollment command..."
-                    : "Waiting for fingerprint on locker sensor..."}
-                </h3>
-                <p className="text-xs text-muted-foreground mt-1">
-                  The ESP32 LCD displays{" "}
-                  <span className="font-mono font-semibold text-foreground">"Register Finger"</span>
-                  . Place the finger on the sensor, remove it when prompted, and place the same
-                  finger again to confirm.
-                </p>
-                <p className="text-[11px] text-muted-foreground mt-1 font-mono">
-                  Command ID: {activeEnrollCommand.command_id}
-                </p>
-              </div>
-            </div>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => cancelCommandMutation.mutate(activeEnrollCommand.command_id)}
-              disabled={cancelCommandMutation.isPending}
-            >
-              <XCircle className="size-4 mr-1.5" />
-              Cancel
-            </Button>
+          <CardContent className="p-5 flex flex-col gap-4">
+            {(() => {
+              const progress = getEnrollProgressDetails(
+                activeEnrollCommand,
+                device,
+                enrollMutation.isPending,
+              );
+              return (
+                <>
+                  <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div className="flex items-start gap-3">
+                      <Loader2 className="size-6 text-primary animate-spin shrink-0 mt-0.5" />
+                      <div>
+                        <h3 className="font-semibold text-sm text-primary">{progress.title}</h3>
+                        <p className="text-xs text-muted-foreground mt-1">{progress.description}</p>
+                        {activeEnrollCommand && (
+                          <p className="text-[11px] text-muted-foreground mt-1 font-mono">
+                            Command ID: {activeEnrollCommand.command_id} · Priority:{" "}
+                            {activeEnrollCommand.priority ?? 100}
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                    {activeEnrollCommand && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => cancelCommandMutation.mutate(activeEnrollCommand.command_id)}
+                        disabled={cancelCommandMutation.isPending}
+                      >
+                        <XCircle className="size-4 mr-1.5" />
+                        Cancel
+                      </Button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-3 sm:grid-cols-9 gap-1.5 pt-1">
+                    {ENROLL_PROGRESS_STEPS.map((label, idx) => {
+                      const isDone = idx < progress.stepIndex;
+                      const isCurrent = idx === progress.stepIndex;
+                      return (
+                        <div
+                          key={label}
+                          className={`rounded px-2 py-1 text-[10px] leading-tight border ${
+                            isCurrent
+                              ? "border-primary bg-primary/15 text-primary font-semibold"
+                              : isDone
+                                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-500"
+                                : "border-border/40 bg-background/40 text-muted-foreground"
+                          }`}
+                        >
+                          {idx + 1}. {label}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </>
+              );
+            })()}
           </CardContent>
         </Card>
       )}
 
-      {/* Last Failed Enrollment Banner */}
+      {/* Recent Enrollment Completion / Normal Mode Banner */}
       {!isEnrolling &&
+        !enrollMutation.isPending &&
         activeEnrollCommandId === null &&
         commands[0]?.command_type === "ENROLL_FINGERPRINT" &&
-        commands[0]?.status === "failed" &&
+        commands[0]?.status === "completed" &&
+        commands[0]?.completed_at &&
+        Date.now() - new Date(commands[0].completed_at).getTime() < 30_000 && (
+          <Card className="panel border-emerald-500/40 bg-emerald-500/5">
+            <CardContent className="p-4 flex items-center gap-3 text-sm text-emerald-500">
+              <CheckCircle2 className="size-5 shrink-0" />
+              <div>
+                <span className="font-semibold">
+                  {getEnrollProgressDetails(commands[0], device, false).title}:{" "}
+                </span>
+                <span>{getEnrollProgressDetails(commands[0], device, false).description}</span>
+              </div>
+            </CardContent>
+          </Card>
+        )}
+
+      {/* Last Failed / Cancelled Enrollment Banner */}
+      {!isEnrolling &&
+        !enrollMutation.isPending &&
+        activeEnrollCommandId === null &&
+        commands[0]?.command_type === "ENROLL_FINGERPRINT" &&
+        (commands[0]?.status === "failed" || commands[0]?.status === "cancelled") &&
         commands[0]?.completed_at &&
         Date.now() - new Date(commands[0].completed_at).getTime() < 120_000 && (
           <Card className="panel border-destructive/40 bg-destructive/5">
             <CardContent className="p-4 flex items-center gap-3 text-sm text-destructive">
               <AlertCircle className="size-5 shrink-0" />
               <div>
-                <span className="font-semibold">Last enrollment failed: </span>
-                <span>{commands[0].error_message || "Sensor timeout or mismatch."}</span>
+                <span className="font-semibold">
+                  {commands[0].status === "cancelled"
+                    ? "Last enrollment cancelled: "
+                    : "Last enrollment failed: "}
+                </span>
+                <span>
+                  {commands[0].error_message || "Sensor timeout or mismatch."}{" "}
+                  {device?.current_operation === "idle" ? "(ESP32 returned to normal mode)" : ""}
+                </span>
               </div>
             </CardContent>
           </Card>
@@ -753,7 +999,9 @@ export function FingerprintsSection() {
                   <TableRow>
                     <TableHead>Fingerprint ID</TableHead>
                     <TableHead>Name</TableHead>
-                    <TableHead>Status / Role</TableHead>
+                    <TableHead>Roll Number</TableHead>
+                    <TableHead>Device</TableHead>
+                    <TableHead>Access Status</TableHead>
                     <TableHead>Registration Date</TableHead>
                     <TableHead>Registration Status</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
@@ -762,15 +1010,37 @@ export function FingerprintsSection() {
                 <TableBody>
                   {fingerprints.map((fp) => {
                     const isDeleting = fp.enrollment_status === "deleting";
+                    const isActive = fp.status === "execom" || fp.status === "admin";
+                    const pendingRecoveryDelete = commands.some(
+                      (c) =>
+                        c.command_type === "DELETE_FINGERPRINT" &&
+                        c.status === "failed" &&
+                        c.result?.["recovery_needed"] === true &&
+                        c.result?.["sensor_deleted"] === true &&
+                        (c.result?.["record_id"] === fp.id || c.payload?.["record_id"] === fp.id),
+                    );
                     return (
                       <TableRow key={fp.id}>
                         <TableCell className="font-mono font-semibold">
                           #{fp.fingerprint_id}
                         </TableCell>
                         <TableCell className="font-medium">{fp.name}</TableCell>
+                        <TableCell className="font-mono text-xs font-medium">
+                          {fp.roll_number || `ROLLNO${fp.fingerprint_id}`}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {fp.device_id}
+                        </TableCell>
                         <TableCell>
-                          <Badge variant="outline" className="capitalize">
-                            {fp.status}
+                          <Badge
+                            variant="outline"
+                            className={
+                              isActive
+                                ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30 capitalize"
+                                : "bg-muted text-muted-foreground capitalize"
+                            }
+                          >
+                            {isActive ? `Active (${fp.status})` : fp.status}
                           </Badge>
                         </TableCell>
                         <TableCell className="text-muted-foreground text-xs">
@@ -804,25 +1074,52 @@ export function FingerprintsSection() {
                             <Button
                               variant="ghost"
                               size="sm"
-                              disabled={isDeleting}
-                              onClick={() => {
-                                setRenameTarget(fp);
-                                setRenameValue(fp.name);
-                              }}
+                              disabled={isDeleting || toggleStatusMutation.isPending}
+                              onClick={() =>
+                                toggleStatusMutation.mutate({
+                                  id: fp.id,
+                                  status: isActive ? "inactive" : "execom",
+                                })
+                              }
                             >
-                              <Pencil className="size-4 mr-1" />
-                              Rename
+                              {isActive ? "Deactivate" : "Activate"}
                             </Button>
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="text-destructive hover:text-destructive hover:bg-destructive/10"
-                              disabled={isDeleting || !isOnline}
-                              onClick={() => setDeleteTarget(fp)}
+                              disabled={isDeleting}
+                              onClick={() => {
+                                setRenameTarget(fp);
+                                setRenameValue(fp.name);
+                                setRollNumberValue(fp.roll_number || `ROLLNO${fp.fingerprint_id}`);
+                                setEditError(null);
+                              }}
                             >
-                              <Trash2 className="size-4 mr-1" />
-                              Delete
+                              <Pencil className="size-4 mr-1" />
+                              Edit
                             </Button>
+                            {pendingRecoveryDelete ? (
+                              <Button
+                                variant="destructive"
+                                size="sm"
+                                disabled={recoverDeleteMutation.isPending}
+                                onClick={() => recoverDeleteMutation.mutate(fp.id)}
+                              >
+                                <Trash2 className="size-4 mr-1" />
+                                Force Cleanup
+                              </Button>
+                            ) : (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                className="text-destructive hover:text-destructive hover:bg-destructive/10"
+                                disabled={isDeleting || !isOnline}
+                                onClick={() => setDeleteTarget(fp)}
+                              >
+                                <Trash2 className="size-4 mr-1" />
+                                Delete
+                              </Button>
+                            )}
                           </div>
                         </TableCell>
                       </TableRow>
@@ -866,7 +1163,7 @@ export function FingerprintsSection() {
             </Button>
             <Button
               onClick={() => enrollMutation.mutate()}
-              disabled={!isOnline || enrollMutation.isPending}
+              disabled={!isOnline || isEnrolling || enrollMutation.isPending}
             >
               {enrollMutation.isPending && <Loader2 className="size-4 mr-2 animate-spin" />}
               Start Registration
@@ -875,39 +1172,97 @@ export function FingerprintsSection() {
         </DialogContent>
       </Dialog>
 
-      {/* Rename Fingerprint Dialog */}
+      {/* Edit Fingerprint Name & Roll Number Dialog */}
       <Dialog
         open={Boolean(renameTarget)}
         onOpenChange={(open) => {
           if (!open) {
             setRenameTarget(null);
             setRenameValue("");
+            setRollNumberValue("");
+            setEditError(null);
           }
         }}
       >
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rename Fingerprint #{renameTarget?.fingerprint_id}</DialogTitle>
+            <DialogTitle>Edit Fingerprint #{renameTarget?.fingerprint_id}</DialogTitle>
             <DialogDescription>
-              Assign a recognizable name (e.g., member name or ExeCom role) to this fingerprint
-              template.
+              Update the member name and roll number assigned to this fingerprint template.
             </DialogDescription>
           </DialogHeader>
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              if (!renameTarget || !renameValue.trim()) return;
-              renameMutation.mutate({ id: renameTarget.id, name: renameValue.trim() });
+              if (!renameTarget) return;
+              const trimmedName = renameValue.trim();
+              const trimmedRoll = rollNumberValue.trim();
+              if (!trimmedName) {
+                setEditError("Fingerprint name cannot be empty.");
+                return;
+              }
+              if (!trimmedRoll) {
+                setEditError("Roll number cannot be empty.");
+                return;
+              }
+              const duplicate = fingerprints.find(
+                (fp) =>
+                  fp.id !== renameTarget.id &&
+                  fp.device_id === renameTarget.device_id &&
+                  fp.roll_number?.trim().toLowerCase() === trimmedRoll.toLowerCase(),
+              );
+              if (duplicate) {
+                setEditError(
+                  `Roll number "${trimmedRoll}" is already assigned to Fingerprint #${duplicate.fingerprint_id}.`,
+                );
+                return;
+              }
+              setEditError(null);
+              renameMutation.mutate({
+                id: renameTarget.id,
+                name: trimmedName,
+                roll_number: trimmedRoll,
+              });
             }}
             className="space-y-4"
           >
-            <Input
-              value={renameValue}
-              onChange={(e) => setRenameValue(e.target.value)}
-              placeholder="Enter fingerprint name"
-              maxLength={64}
-              autoFocus
-            />
+            <div className="space-y-1.5">
+              <label htmlFor="fp-edit-name" className="text-sm font-medium">
+                Name
+              </label>
+              <Input
+                id="fp-edit-name"
+                value={renameValue}
+                onChange={(e) => {
+                  setRenameValue(e.target.value);
+                  if (editError) setEditError(null);
+                }}
+                placeholder="Enter fingerprint name"
+                maxLength={64}
+                autoFocus
+              />
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="fp-edit-roll" className="text-sm font-medium">
+                Roll Number
+              </label>
+              <Input
+                id="fp-edit-roll"
+                value={rollNumberValue}
+                onChange={(e) => {
+                  setRollNumberValue(e.target.value);
+                  if (editError) setEditError(null);
+                }}
+                placeholder="e.g., CS23B001"
+                maxLength={64}
+              />
+            </div>
+            {editError && (
+              <p className="text-xs text-destructive flex items-center gap-1.5">
+                <AlertCircle className="size-3.5 shrink-0" />
+                <span>{editError}</span>
+              </p>
+            )}
             <DialogFooter>
               <Button
                 type="button"
@@ -915,13 +1270,20 @@ export function FingerprintsSection() {
                 onClick={() => {
                   setRenameTarget(null);
                   setRenameValue("");
+                  setRollNumberValue("");
+                  setEditError(null);
                 }}
               >
                 Cancel
               </Button>
-              <Button type="submit" disabled={!renameValue.trim() || renameMutation.isPending}>
+              <Button
+                type="submit"
+                disabled={
+                  !renameValue.trim() || !rollNumberValue.trim() || renameMutation.isPending
+                }
+              >
                 {renameMutation.isPending && <Loader2 className="size-4 mr-2 animate-spin" />}
-                Save Name
+                Save Changes
               </Button>
             </DialogFooter>
           </form>
