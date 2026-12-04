@@ -196,16 +196,22 @@ ${purposeText}
     // =============================================================
     // SESSION NOTIFICATIONS (REMINDERS / ESCALATIONS)
     // =============================================================
-    // 1. Fetch active sessions (where status is 'active')
+    // 1. Fetch active sessions (where status is 'active') with current_holder profile
     const { data: activeSessions, error: sessionErr } = await supabaseAdmin
       .from("key_sessions")
-      .select("*, bookings(*, profiles(*))")
+      .select("*, bookings(*), holder:profiles!current_holder(id, email, full_name, role)")
       .eq("status", "active");
 
     if (!sessionErr && activeSessions) {
       for (const session of activeSessions) {
         const booking = session.bookings;
-        if (!booking || !booking.profiles) continue;
+        const holder = Array.isArray(session.holder) ? session.holder[0] : session.holder;
+        if (!booking || !holder) continue;
+
+        // EXE-COM (and admin) key holders are exempt from ordinary session expiration & reminders
+        if (holder.role === "execom" || holder.role === "admin") {
+          continue;
+        }
 
         const startTime = new Date(booking.start_time);
         const endTime = new Date(startTime.getTime() + booking.duration_hours * 3600000);
@@ -213,11 +219,17 @@ ${purposeText}
         const timeRemainingMs = endTime.getTime() - now.getTime();
         const minutesRemaining = timeRemainingMs / 60000;
 
+        const formattedEndTime = endTime.toLocaleString("en-US", {
+          timeZone: "Asia/Kolkata",
+          dateStyle: "medium",
+          timeStyle: "short",
+        });
+
         // -------------------------------------------------------------
-        // REMINDER LOGIC (<= 30 minutes remaining, and > 0)
+        // REMINDER LOGIC (10 minutes before authorized ending time)
         // -------------------------------------------------------------
-        if (minutesRemaining <= 30 && minutesRemaining >= 0) {
-          // Check if reminder was already sent
+        if (minutesRemaining <= 10 && minutesRemaining > 0) {
+          // Check if reminder was already sent for this booking
           const { data: existingReminders } = await supabaseAdmin
             .from("notifications")
             .select("id")
@@ -226,8 +238,8 @@ ${purposeText}
             .limit(1);
 
           if (!existingReminders || existingReminders.length === 0) {
-            // Send reminder
-            const msg = `Your C-ROB key session ends in ${Math.ceil(minutesRemaining)} minutes. Please return it to the locker soon.`;
+            const minsLeft = Math.max(1, Math.ceil(minutesRemaining));
+            const msg = `Your authorized C-ROB key-holding period is ending in ${minsLeft} minutes (at ${formattedEndTime} IST). Please return the key to the smart locker before the session ends.`;
 
             await supabaseAdmin.from("notifications").insert({
               user_id: session.current_holder,
@@ -236,9 +248,12 @@ ${purposeText}
               message: msg,
             });
 
-            // Email
-            if (true) {
-              await sendEmail(booking.profiles.email, "Reminder: Return C-ROB Key", msg);
+            if (holder.email) {
+              await sendEmail(
+                holder.email,
+                "Reminder: Key-Holding Period Ending in 10 Minutes – C-ROB Smart Key Locker",
+                `${msg}<br><br><strong>Authorized Ending Time:</strong> ${formattedEndTime} IST<br><strong>Instructions:</strong> Please return the physical key to the C-ROB Smart Key Locker and ensure the locker door is properly closed.`,
+              );
             }
             remindersSent++;
           }
@@ -264,7 +279,8 @@ ${purposeText}
               .in("role", ["admin", "execom"]);
 
             if (admins && admins.length > 0) {
-              const msg = `ESCALATION: The key has not been returned by ${booking.profiles.full_name}. It is currently ${Math.abs(Math.floor(minutesRemaining))} minutes overdue.`;
+              const holderName = holder.full_name || holder.email || "Unknown holder";
+              const msg = `ESCALATION: The key has not been returned by ${holderName}. It is currently ${Math.abs(Math.floor(minutesRemaining))} minutes overdue (authorized end: ${formattedEndTime} IST).`;
 
               const notifs = admins.map((admin: any) => ({
                 user_id: admin.id,
@@ -275,10 +291,8 @@ ${purposeText}
 
               await supabaseAdmin.from("notifications").insert(notifs);
 
-              if (true) {
-                const emails = admins.map((a: any) => a.email).filter(Boolean);
-                await sendEmail(emails, "URGENT: C-ROB Key Overdue", msg);
-              }
+              const emails = admins.map((a: any) => a.email).filter(Boolean);
+              await sendEmail(emails, "URGENT: C-ROB Key Overdue", msg);
               escalationsSent++;
             }
           }
@@ -292,7 +306,7 @@ ${purposeText}
     const { data: expiredHandovers, error: handoverErr } = await supabaseAdmin
       .from("handovers")
       .select("*")
-      .eq("status", "pending_acceptance")
+      .in("status", ["PENDING", "pending_acceptance"])
       .lt("expires_at", now.toISOString());
 
     let handoversExpired = 0;
@@ -304,10 +318,13 @@ ${purposeText}
           .select("booking_id")
           .eq("id", handover.session_id)
           .single();
-        const bookingId = session?.booking_id || handover.session_id; // Fallback, though FK might fail if strict
+        const bookingId = session?.booking_id || handover.session_id;
 
         // Mark as expired
-        await supabaseAdmin.from("handovers").update({ status: "expired" }).eq("id", handover.id);
+        await supabaseAdmin
+          .from("handovers")
+          .update({ status: "EXPIRED", updated_at: now.toISOString() })
+          .eq("id", handover.id);
 
         // Notify sender and receiver
         if (session) {

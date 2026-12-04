@@ -16,6 +16,7 @@ import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ExecomRouteImport } from './routes/execom'
 import { Route as ForgotPasswordRouteImport } from './routes/forgot-password'
 import { Route as GuidelinesRouteImport } from './routes/guidelines'
+import { Route as HandoverVerifyRouteImport } from './routes/handover-verify'
 import { Route as HelpRouteImport } from './routes/help'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MemberRouteImport } from './routes/member'
@@ -61,6 +62,11 @@ const ForgotPasswordRoute = ForgotPasswordRouteImport.update({
 const GuidelinesRoute = GuidelinesRouteImport.update({
   id: '/guidelines',
   path: '/guidelines',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const HandoverVerifyRoute = HandoverVerifyRouteImport.update({
+  id: '/handover-verify',
+  path: '/handover-verify',
   getParentRoute: () => rootRouteImport,
 } as any)
 const HelpRoute = HelpRouteImport.update({
@@ -127,6 +133,7 @@ export interface FileRoutesByFullPath {
   '/execom': typeof ExecomRouteWithChildren
   '/forgot-password': typeof ForgotPasswordRoute
   '/guidelines': typeof GuidelinesRoute
+  '/handover-verify': typeof HandoverVerifyRoute
   '/help': typeof HelpRoute
   '/login': typeof LoginRoute
   '/member': typeof MemberRoute
@@ -146,6 +153,7 @@ export interface FileRoutesByTo {
   '/admin': typeof AdminRoute
   '/forgot-password': typeof ForgotPasswordRoute
   '/guidelines': typeof GuidelinesRoute
+  '/handover-verify': typeof HandoverVerifyRoute
   '/help': typeof HelpRoute
   '/login': typeof LoginRoute
   '/member': typeof MemberRoute
@@ -167,6 +175,7 @@ export interface FileRoutesById {
   '/execom': typeof ExecomRouteWithChildren
   '/forgot-password': typeof ForgotPasswordRoute
   '/guidelines': typeof GuidelinesRoute
+  '/handover-verify': typeof HandoverVerifyRoute
   '/help': typeof HelpRoute
   '/login': typeof LoginRoute
   '/member': typeof MemberRoute
@@ -189,6 +198,7 @@ export interface FileRouteTypes {
     | '/execom'
     | '/forgot-password'
     | '/guidelines'
+    | '/handover-verify'
     | '/help'
     | '/login'
     | '/member'
@@ -208,6 +218,7 @@ export interface FileRouteTypes {
     | '/admin'
     | '/forgot-password'
     | '/guidelines'
+    | '/handover-verify'
     | '/help'
     | '/login'
     | '/member'
@@ -228,6 +239,7 @@ export interface FileRouteTypes {
     | '/execom'
     | '/forgot-password'
     | '/guidelines'
+    | '/handover-verify'
     | '/help'
     | '/login'
     | '/member'
@@ -249,6 +261,7 @@ export interface RootRouteChildren {
   ExecomRoute: typeof ExecomRouteWithChildren
   ForgotPasswordRoute: typeof ForgotPasswordRoute
   GuidelinesRoute: typeof GuidelinesRoute
+  HandoverVerifyRoute: typeof HandoverVerifyRoute
   HelpRoute: typeof HelpRoute
   LoginRoute: typeof LoginRoute
   MemberRoute: typeof MemberRoute
@@ -305,6 +318,13 @@ declare module '@tanstack/react-router' {
       path: '/guidelines'
       fullPath: '/guidelines'
       preLoaderRoute: typeof GuidelinesRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/handover-verify': {
+      id: '/handover-verify'
+      path: '/handover-verify'
+      fullPath: '/handover-verify'
+      preLoaderRoute: typeof HandoverVerifyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/help': {
@@ -416,6 +436,7 @@ const rootRouteChildren: RootRouteChildren = {
   ExecomRoute: ExecomRouteWithChildren,
   ForgotPasswordRoute: ForgotPasswordRoute,
   GuidelinesRoute: GuidelinesRoute,
+  HandoverVerifyRoute: HandoverVerifyRoute,
   HelpRoute: HelpRoute,
   LoginRoute: LoginRoute,
   MemberRoute: MemberRoute,

@@ -10,6 +10,7 @@ import {
   FileText,
   ShieldAlert,
   LogOut,
+  ArrowRightLeft,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -29,6 +30,7 @@ import {
   DailyBookingsSection,
 } from "@/components/admin/AdminComponents";
 import { FingerprintsSection } from "@/components/admin/FingerprintsSection";
+import { HandoverHistorySection } from "@/components/admin/HandoverHistorySection";
 
 export const Route = createFileRoute("/admin")({
   component: AdminDashboard,
@@ -42,6 +44,7 @@ const TABS = [
   { id: "execom", label: "ExeCom Members", icon: ShieldCheck },
   { id: "admins", label: "Admins", icon: ShieldAlert },
   { id: "fingerprints", label: "Fingerprint Data", icon: Fingerprint },
+  { id: "handovers", label: "Handover History", icon: ArrowRightLeft },
   { id: "logs", label: "Member Logs", icon: FileText },
 ];
 
@@ -177,6 +180,7 @@ function AdminDashboard() {
           {activeTab === "lockers" && <LockerStatusSection />}
 
           {activeTab === "fingerprints" && <FingerprintsSection />}
+          {activeTab === "handovers" && <HandoverHistorySection />}
         </main>
       </AnimatedSection>
     </AppShell>

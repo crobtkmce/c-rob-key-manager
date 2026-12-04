@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Link } from "@tanstack/react-router";
 import { format, formatDistanceToNow, isAfter, isBefore, addHours } from "date-fns";
-import { AlertCircle, CheckCircle2, Clock, KeyRound, Loader2, ArrowRightLeft } from "lucide-react";
+import { AlertCircle, CheckCircle2, Clock, KeyRound, ArrowRightLeft, MailCheck } from "lucide-react";
 import { useState } from "react";
+import { toast } from "sonner";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -20,7 +22,7 @@ import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/lib/supabase";
 
 export function CurrentSession() {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
   const queryClient = useQueryClient();
   const now = new Date();
 
@@ -90,9 +92,12 @@ export function CurrentSession() {
       if (!user || !supabase) return null;
       const { data } = await supabase
         .from("handovers")
-        .select("*, from_profile:from_user_id(full_name), to_profile:to_user_id(full_name)")
+        .select(
+          "id, session_id, from_user_id, to_user_id, from_email, to_email, status, expires_at, created_at, from_profile:from_user_id(full_name), to_profile:to_user_id(full_name)",
+        )
         .or(`from_user_id.eq.${user.id},to_user_id.eq.${user.id}`)
-        .eq("status", "pending_acceptance")
+        .in("status", ["PENDING", "pending_acceptance"])
+        .gt("expires_at", new Date().toISOString())
         .maybeSingle();
       return data;
     },
@@ -104,32 +109,56 @@ export function CurrentSession() {
   const [handoverEmail, setHandoverEmail] = useState("");
   const [isHandoverOpen, setIsHandoverOpen] = useState(false);
   const [handoverError, setHandoverError] = useState("");
+  const [sentConfirmation, setSentConfirmation] = useState<string | null>(null);
 
   const initiateHandover = useMutation({
     mutationFn: async () => {
-      if (!handoverEmail || !heldSession || !user) throw new Error("Missing data");
+      if (!handoverEmail.trim() || !heldSession || !user) {
+        throw new Error("Please enter the recipient's TKMCE email address.");
+      }
 
-      const targetEmail = `${handoverEmail.trim().toLowerCase()}@tkmce.ac.in`;
-      
+      const raw = handoverEmail.trim().toLowerCase();
+      const targetEmail = raw.includes("@") ? raw : `${raw}@tkmce.ac.in`;
+
+      if (!/^[^\s@]+@tkmce\.ac\.in$/i.test(targetEmail)) {
+        throw new Error("Only valid @tkmce.ac.in email addresses are allowed.");
+      }
+
+      if (user.email && targetEmail === user.email.toLowerCase()) {
+        throw new Error("You cannot initiate a handover to yourself.");
+      }
+
       const { data, error } = await supabase!.functions.invoke("key-handover", {
         body: {
           action: "initiate",
           target_email: targetEmail,
           session_id: heldSession.id,
+          origin_url: window.location.origin,
         },
       });
 
       if (error) {
-        throw new Error(error.message || "Failed to initiate handover");
+        let msg = error.message || "Failed to initiate handover";
+        try {
+          const ctx = await (error as any).context?.json?.();
+          if (ctx?.error) msg = ctx.error;
+        } catch {
+          // ignore parse error
+        }
+        throw new Error(msg);
       }
       if (data?.error) {
         throw new Error(data.error);
       }
+
+      return { targetEmail };
     },
-    onSuccess: () => {
+    onSuccess: ({ targetEmail }) => {
       setIsHandoverOpen(false);
       setHandoverEmail("");
       setHandoverError("");
+      setSentConfirmation(targetEmail);
+      toast.success(`Handover OTP and verification link sent to ${targetEmail}`);
       queryClient.invalidateQueries({ queryKey: ["handovers", user?.id] });
     },
     onError: (e: any) => setHandoverError(e.message),
@@ -139,10 +168,9 @@ export function CurrentSession() {
     mutationFn: async ({
       id,
       action,
-      sessionId,
     }: {
       id: string;
-      action: "accept" | "reject" | "cancel";
+      action: "reject" | "cancel";
       sessionId: string;
     }) => {
       const { data, error } = await supabase!.functions.invoke("key-handover", {
@@ -153,15 +181,22 @@ export function CurrentSession() {
       });
 
       if (error) {
-        throw new Error(error.message || "Failed to respond to handover");
+        throw new Error(error.message || "Failed to update handover");
       }
       if (data?.error) {
         throw new Error(data.error);
       }
     },
-    onSuccess: () => {
+    onSuccess: (_data, variables) => {
+      setSentConfirmation(null);
+      toast.success(
+        variables.action === "cancel" ? "Handover request cancelled." : "Handover request declined.",
+      );
       queryClient.invalidateQueries({ queryKey: ["handovers", user?.id] });
       queryClient.invalidateQueries({ queryKey: ["held_session", user?.id] });
+    },
+    onError: (e: any) => {
+      toast.error(e.message || "Failed to update handover");
     },
   });
 
@@ -184,21 +219,18 @@ export function CurrentSession() {
 
   return (
     <>
-      {pendingHandover?.to_user_id === user?.id && (
-        <Dialog open={true}>
-          <DialogContent className="sm:max-w-md" onInteractOutside={(e) => e.preventDefault()} onEscapeKeyDown={(e) => e.preventDefault()}>
-            <DialogHeader>
-              <DialogTitle className="text-primary flex items-center gap-2">
-                <KeyRound className="size-5" />
-                Key Handover Request
-              </DialogTitle>
-              <DialogDescription className="text-base text-foreground mt-4">
-                <strong>{(pendingHandover.from_profile as any)?.full_name}</strong> has requested to hand over responsibility for the C-ROB key to you.
-              </DialogDescription>
-            </DialogHeader>
-            <div className="flex gap-3 justify-end mt-4">
+      {pendingHandover && pendingHandover.to_user_id === user?.id && (
+        <Alert className="mb-4 border-primary/40 bg-primary/10">
+          <KeyRound className="size-4 text-primary" />
+          <AlertTitle className="text-primary">Incoming Key Handover Request</AlertTitle>
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-3 mt-1">
+            <span>
+              <strong>{(pendingHandover.from_profile as any)?.full_name || pendingHandover.from_email}</strong> wants to transfer the key-holding session to you. Check your email for the 6-digit OTP.
+            </span>
+            <div className="flex items-center gap-2">
               <Button
                 variant="outline"
+                size="sm"
                 disabled={respondToHandover.isPending}
                 onClick={() =>
                   respondToHandover.mutate({
@@ -208,23 +240,16 @@ export function CurrentSession() {
                   })
                 }
               >
-                Reject
+                Decline
               </Button>
-              <Button
-                disabled={respondToHandover.isPending}
-                onClick={() =>
-                  respondToHandover.mutate({
-                    id: pendingHandover.id,
-                    action: "accept",
-                    sessionId: pendingHandover.session_id,
-                  })
-                }
-              >
-                Accept
+              <Button asChild size="sm">
+                <Link to="/handover-verify" search={{ id: pendingHandover.id }}>
+                  Verify OTP &amp; Accept
+                </Link>
               </Button>
             </div>
-          </DialogContent>
-        </Dialog>
+          </AlertDescription>
+        </Alert>
       )}
       <Card className="panel border-primary/40 bg-card/60 shadow-md relative overflow-hidden transition-all duration-300 hover:border-primary/60">
       <div className="absolute top-0 right-0 h-full w-1/2 bg-gradient-to-l from-primary/5 to-transparent pointer-events-none" />
@@ -262,45 +287,65 @@ export function CurrentSession() {
       <CardContent>
         <div className="space-y-3">
           {heldSession ? (
-            <Alert className="bg-green-500/10 text-green-700 border-green-500/20 dark:text-green-400">
-              <CheckCircle2 className="size-4" color="currentColor" />
-              <AlertTitle>You have the key</AlertTitle>
-              <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
-                <span>Please return it to the locker before the session ends.</span>
+            <div className="space-y-3">
+              <Alert className="bg-green-500/10 text-green-700 border-green-500/20 dark:text-green-400">
+                <CheckCircle2 className="size-4" color="currentColor" />
+                <AlertTitle>You have the key</AlertTitle>
+                <AlertDescription className="flex flex-wrap items-center justify-between gap-3">
+                  <span>
+                    {role === "execom" || role === "admin"
+                      ? "EXE-COM custody active. Return the key to the locker when finished, or hand it over to another member."
+                      : "Please return it to the locker before the session ends."}
+                  </span>
 
-                {pendingHandover?.from_user_id === user?.id ? (
-                  <div className="flex items-center gap-2 bg-background/50 rounded-md p-1.5 border">
-                    <span className="text-xs font-medium">
-                      Waiting for {(pendingHandover.to_profile as any)?.full_name} to accept...
-                    </span>
+                  {pendingHandover && pendingHandover.from_user_id === user?.id ? (
+                    <div className="flex items-center gap-2 bg-background/50 rounded-md p-1.5 border">
+                      <span className="text-xs font-medium">
+                        OTP sent to {(pendingHandover.to_profile as any)?.full_name || pendingHandover.to_email} — awaiting verification...
+                      </span>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="h-6 text-xs text-destructive hover:text-destructive"
+                        disabled={respondToHandover.isPending}
+                        onClick={() =>
+                          respondToHandover.mutate({
+                            id: pendingHandover.id,
+                            action: "cancel",
+                            sessionId: pendingHandover.session_id,
+                          })
+                        }
+                      >
+                        Cancel
+                      </Button>
+                    </div>
+                  ) : (
                     <Button
-                      variant="ghost"
                       size="sm"
-                      className="h-6 text-xs text-destructive hover:text-destructive"
-                      onClick={() =>
-                        respondToHandover.mutate({
-                          id: pendingHandover.id,
-                          action: "cancel",
-                          sessionId: pendingHandover.session_id,
-                        })
-                      }
+                      variant="outline"
+                      className="bg-background/50 border-green-500/30 hover:bg-green-500/20"
+                      onClick={() => {
+                        setHandoverError("");
+                        setIsHandoverOpen(true);
+                      }}
                     >
-                      Cancel
+                      <ArrowRightLeft className="mr-2 size-4" />
+                      Handover Session
                     </Button>
-                  </div>
-                ) : (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="bg-background/50 border-green-500/30 hover:bg-green-500/20"
-                    onClick={() => setIsHandoverOpen(true)}
-                  >
-                    <ArrowRightLeft className="mr-2 size-4" />
-                    Handover Key
-                  </Button>
-                )}
-              </AlertDescription>
-            </Alert>
+                  )}
+                </AlertDescription>
+              </Alert>
+
+              {sentConfirmation && pendingHandover?.from_user_id === user?.id && (
+                <Alert className="border-primary/30 bg-primary/5">
+                  <MailCheck className="size-4 text-primary" />
+                  <AlertTitle>Handover Request Sent</AlertTitle>
+                  <AlertDescription>
+                    An OTP and verification link have been emailed to <strong>{sentConfirmation}</strong>. Once they verify the OTP, please physically hand over the key to them.
+                  </AlertDescription>
+                </Alert>
+              )}
+            </div>
           ) : otpStatus?.used_at ? (
             <Alert className="bg-green-500/10 text-green-700 border-green-500/20 dark:text-green-400">
               <CheckCircle2 className="size-4" color="currentColor" />
@@ -338,24 +383,32 @@ export function CurrentSession() {
       <Dialog open={isHandoverOpen} onOpenChange={setIsHandoverOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Handover Key</DialogTitle>
+            <DialogTitle>Handover Session</DialogTitle>
             <DialogDescription>
-              Transfer physical custody of the key to another registered member. They will have 10
-              minutes to accept.
+              Enter the TKMCE email address of the registered user who will receive the key. They will receive an OTP and verification link valid for 10 minutes.
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
             <div className="grid gap-2">
-              <Label htmlFor="email">Recipient's College Username</Label>
-              <div className="flex items-center gap-2">
-                <Input
-                  id="email"
-                  placeholder="studentname"
-                  value={handoverEmail}
-                  onChange={(e) => setHandoverEmail(e.target.value.replace(/@.*$/, ""))}
-                />
-                <span className="text-muted-foreground whitespace-nowrap">@tkmce.ac.in</span>
-              </div>
+              <Label htmlFor="email">Recipient's TKMCE Email</Label>
+              <Input
+                id="email"
+                type="email"
+                placeholder="studentname@tkmce.ac.in"
+                value={handoverEmail}
+                onChange={(e) => {
+                  setHandoverEmail(e.target.value);
+                  if (handoverError) setHandoverError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !initiateHandover.isPending) {
+                    initiateHandover.mutate();
+                  }
+                }}
+              />
+              <p className="text-xs text-muted-foreground">
+                Must be a registered @tkmce.ac.in user. Ownership transfers only after they verify the OTP.
+              </p>
             </div>
             {handoverError && <p className="text-sm text-destructive">{handoverError}</p>}
           </div>
@@ -364,7 +417,7 @@ export function CurrentSession() {
               Cancel
             </Button>
             <Button onClick={() => initiateHandover.mutate()} disabled={initiateHandover.isPending}>
-              {initiateHandover.isPending ? "Sending..." : "Send Request"}
+              {initiateHandover.isPending ? "Sending OTP..." : "Send Handover Request"}
             </Button>
           </DialogFooter>
         </DialogContent>

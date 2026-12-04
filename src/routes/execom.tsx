@@ -14,6 +14,7 @@ import {
 import { useState } from "react";
 
 import { AppShell, PageHeading } from "@/components/AppShell";
+import { CurrentSession } from "@/components/bookings/CurrentSession";
 import { AnimatedSection } from "@/components/crob/AnimatedSection";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -154,6 +155,7 @@ function ExecomDashboard() {
       </div>
 
       <AnimatedSection className="flex flex-col gap-6">
+        <CurrentSession />
         <main className="flex-1 min-w-0">
           {activeTab === "overview" && <OverviewSection />}
           {activeTab === "bookings" && <BookingsSection />}
