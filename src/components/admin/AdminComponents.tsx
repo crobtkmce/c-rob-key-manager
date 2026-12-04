@@ -144,9 +144,13 @@ export function OverviewSection({
         console.error("Failed to fetch active key session:", error);
         throw error;
       }
+      if (data && !data.holder_name && !(data.holder as any)?.full_name) {
+        console.warn("Active key session missing holder_name metadata:", data.id);
+      }
       return data || null;
     },
     refetchInterval: 10000,
+    refetchOnMount: "always",
   });
 
   const { data: lastCompletedSession } = useQuery({
@@ -171,6 +175,7 @@ export function OverviewSection({
       return data || null;
     },
     refetchInterval: 30000,
+    refetchOnMount: "always",
   });
 
   useEffect(() => {
@@ -304,14 +309,16 @@ export function OverviewSection({
                   {currentSession.holder_name ||
                     (currentSession.holder as any)?.full_name ||
                     (currentSession.holder as any)?.email ||
-                    "Unknown"}
+                    "Not available"}
                 </span>
               </div>
               <div>
                 <span className="text-xs uppercase tracking-wider text-muted-foreground block">
                   Roll Number
                 </span>
-                <span className="font-mono font-semibold">{currentSession.roll_number || "—"}</span>
+                <span className="font-mono font-semibold">
+                  {currentSession.roll_number || "Not available"}
+                </span>
               </div>
               <div>
                 <span className="text-xs uppercase tracking-wider text-muted-foreground block">
@@ -378,12 +385,14 @@ export function OverviewSection({
                         {lastCompletedSession.holder_name ||
                           (lastCompletedSession.holder as any)?.full_name ||
                           (lastCompletedSession.holder as any)?.email ||
-                          "Unknown"}
+                          "Not available"}
                       </span>
                     </div>
                     <div>
                       <span className="text-xs text-muted-foreground block">Roll Number</span>
-                      <span className="font-mono">{lastCompletedSession.roll_number || "—"}</span>
+                      <span className="font-mono">
+                        {lastCompletedSession.roll_number || "Not available"}
+                      </span>
                     </div>
                     <div>
                       <span className="text-xs text-muted-foreground block">Role</span>
@@ -391,6 +400,18 @@ export function OverviewSection({
                         {formatRoleLabel(
                           lastCompletedSession.role || (lastCompletedSession.holder as any)?.role,
                         )}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-xs text-muted-foreground block">Authentication</span>
+                      <span>
+                        {formatAuthMethod(
+                          lastCompletedSession.authentication_method,
+                          Boolean(lastCompletedSession.bookings),
+                        )}
+                        {lastCompletedSession.fingerprint_id != null
+                          ? ` (Fingerprint ID: ${lastCompletedSession.fingerprint_id})`
+                          : ""}
                       </span>
                     </div>
                     <div>
