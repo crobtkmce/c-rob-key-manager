@@ -395,6 +395,76 @@ serve(async (req) => {
     }
 
     // =========================================================================
+    // ACTION: close_key_session (Admin manually closes active key session)
+    // =========================================================================
+    if (action === "close_key_session") {
+      const sessionId = typeof body.session_id === "string" ? body.session_id.trim() : "";
+
+      let query = supabaseAdmin
+        .from("key_sessions")
+        .select("id, booking_id, current_holder, holder_name, status, started_at, holder:profiles!current_holder(id, full_name, email)")
+        .eq("status", "active")
+        .order("started_at", { ascending: false })
+        .limit(1);
+
+      if (sessionId) {
+        query = query.eq("id", sessionId);
+      }
+
+      const { data: activeSession, error: findErr } = await query.maybeSingle();
+      if (findErr) {
+        return jsonResponse({ error: findErr.message }, 500);
+      }
+      if (!activeSession) {
+        return jsonResponse({ error: "No active key session found to close." }, 404);
+      }
+
+      const nowIso = new Date().toISOString();
+      const { data: closedSession, error: updErr } = await supabaseAdmin
+        .from("key_sessions")
+        .update({ status: "completed", ended_at: nowIso })
+        .eq("id", activeSession.id)
+        .eq("status", "active")
+        .select()
+        .maybeSingle();
+
+      if (updErr) {
+        return jsonResponse({ error: updErr.message }, 500);
+      }
+
+      // Expire any pending handovers for this closed session
+      await supabaseAdmin
+        .from("handovers")
+        .update({ status: "EXPIRED", updated_at: nowIso })
+        .eq("session_id", activeSession.id)
+        .in("status", ["PENDING", "pending_acceptance"]);
+
+      const holder = Array.isArray(activeSession.holder)
+        ? activeSession.holder[0]
+        : activeSession.holder;
+      const holderName = holder?.full_name || activeSession.holder_name || holder?.email || "Key Holder";
+
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: callerProfile.full_name,
+        admin_email: callerProfile.email,
+        admin_role: callerProfile.role,
+        action_category: "key",
+        action_type: "Key Session Closed",
+        target_user_id: activeSession.current_holder ?? null,
+        target_name: holderName,
+        target_email: holder?.email ?? null,
+        target_record_id: activeSession.id,
+        previous_value: "ACTIVE",
+        new_value: "COMPLETED",
+        status: "success",
+        details: `Manually closed active key session for ${holderName}`,
+      });
+
+      return jsonResponse({ success: true, session: closedSession });
+    }
+
+    // =========================================================================
     // ACTION: delete_booking (Admin-only booking deletion with audit log)
     // =========================================================================
     if (action === "delete_booking") {

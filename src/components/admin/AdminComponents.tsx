@@ -125,6 +125,39 @@ export function OverviewSection({
   const queryClient = useQueryClient();
   const [nowTick, setNowTick] = useState(() => Date.now());
   const [openingGmail, setOpeningGmail] = useState(false);
+  const [closeSessionOpen, setCloseSessionOpen] = useState(false);
+
+  const closeKeySession = useMutation({
+    mutationFn: async (sessionId: string) => {
+      const { data, error } = await supabase!.functions.invoke("admin-user-management", {
+        body: { action: "close_key_session", session_id: sessionId },
+      });
+      if (error) {
+        let msg = error.message || "Failed to close key session";
+        try {
+          const ctx = await (error as any).context?.json?.();
+          if (ctx?.error) msg = ctx.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      if (data?.error) throw new Error(data.error);
+      return data;
+    },
+    onSuccess: () => {
+      setCloseSessionOpen(false);
+      toast.success("Key session closed.");
+      void queryClient.invalidateQueries({ queryKey: ["admin_current_session"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin_last_completed_session"] });
+      void queryClient.invalidateQueries({ queryKey: ["global_key_status"] });
+      void queryClient.invalidateQueries({ queryKey: ["held_session"] });
+      void queryClient.invalidateQueries({ queryKey: ["admin_activity_logs"] });
+    },
+    onError: (e: any) => {
+      toast.error(e?.message || "Failed to close key session");
+    },
+  });
 
   async function handleEmailKeyHolder() {
     if (!supabase) {
@@ -209,8 +242,10 @@ export function OverviewSection({
       }
       return data || null;
     },
+    staleTime: 0,
     refetchInterval: 10000,
     refetchOnMount: "always",
+    refetchOnWindowFocus: true,
   });
 
   const { data: lastCompletedSession } = useQuery({
@@ -257,6 +292,9 @@ export function OverviewSection({
     const channel = client
       .channel("admin-live-key-session")
       .on("postgres_changes", { event: "*", schema: "public", table: "key_sessions" }, () => {
+        invalidateSessions();
+      })
+      .on("postgres_changes", { event: "*", schema: "public", table: "handovers" }, () => {
         invalidateSessions();
       })
       .subscribe((status) => {
@@ -350,21 +388,34 @@ export function OverviewSection({
                     : "Session: ACTIVE"}
                 </Badge>
                 {role === "admin" && (
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-7 text-xs"
-                    disabled={openingGmail}
-                    title={
-                      (currentSession.holder as any)?.email
-                        ? `Email ${(currentSession.holder as any)?.email}`
-                        : "Email current key holder via Gmail"
-                    }
-                    onClick={handleEmailKeyHolder}
-                  >
-                    <Mail className="mr-1.5 size-3.5" />
-                    {openingGmail ? "Opening Gmail..." : "Email Key Holder"}
-                  </Button>
+                  <>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      disabled={openingGmail}
+                      title={
+                        (currentSession.holder as any)?.email
+                          ? `Email ${(currentSession.holder as any)?.email}`
+                          : "Email current key holder via Gmail"
+                      }
+                      onClick={handleEmailKeyHolder}
+                    >
+                      <Mail className="mr-1.5 size-3.5" />
+                      {openingGmail ? "Opening Gmail..." : "Email Key Holder"}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs border-destructive/40 text-destructive hover:bg-destructive/10"
+                      disabled={closeKeySession.isPending}
+                      onClick={() => setCloseSessionOpen(true)}
+                      title="Manually close active key session"
+                    >
+                      <XCircle className="mr-1.5 size-3.5" />
+                      Close Session
+                    </Button>
+                  </>
                 )}
               </div>
             ) : (
@@ -678,6 +729,54 @@ export function OverviewSection({
           </CardContent>
         </Card>
       </div>
+
+      <Dialog open={closeSessionOpen} onOpenChange={(open) => !open && setCloseSessionOpen(false)}>
+        <DialogContent className="border-sidebar-border bg-card/95 backdrop-blur-xl">
+          <DialogHeader>
+            <DialogTitle className="text-destructive flex items-center gap-2">
+              <XCircle className="size-5" />
+              Close Active Key Session
+            </DialogTitle>
+            <DialogDescription className="pt-2">
+              Are you sure you want to manually mark this active key session as completed? Historical
+              session and booking records will be preserved.
+              <div className="mt-3 p-3 rounded-md bg-muted/50 text-sm text-foreground space-y-1">
+                <p>
+                  <span className="text-muted-foreground">Current Holder:</span>{" "}
+                  {currentSession?.holder_name ||
+                    (currentSession?.holder as any)?.full_name ||
+                    (currentSession?.holder as any)?.email ||
+                    "Unknown"}
+                </p>
+                <p>
+                  <span className="text-muted-foreground">Started At:</span>{" "}
+                  {formatKolkataTimestamp(currentSession?.started_at)}
+                </p>
+              </div>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setCloseSessionOpen(false)}
+              disabled={closeKeySession.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={closeKeySession.isPending || !currentSession}
+              onClick={() => {
+                if (currentSession) {
+                  closeKeySession.mutate(currentSession.id);
+                }
+              }}
+            >
+              {closeKeySession.isPending ? "Closing..." : "Close Session"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
