@@ -93,22 +93,24 @@ ALTER TABLE public.handovers
   ADD CONSTRAINT handovers_to_user_id_fkey
   FOREIGN KEY (to_user_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
 
-ALTER TABLE public.key_handover_history
-  ALTER COLUMN previous_holder_id DROP NOT NULL,
-  ALTER COLUMN new_holder_id DROP NOT NULL;
-ALTER TABLE public.key_handover_history
-  DROP CONSTRAINT IF EXISTS key_handover_history_previous_holder_id_fkey;
-ALTER TABLE public.key_handover_history
-  ADD CONSTRAINT key_handover_history_previous_holder_id_fkey
-  FOREIGN KEY (previous_holder_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
-ALTER TABLE public.key_handover_history
-  DROP CONSTRAINT IF EXISTS key_handover_history_new_holder_id_fkey;
-ALTER TABLE public.key_handover_history
-  ADD CONSTRAINT key_handover_history_new_holder_id_fkey
-  FOREIGN KEY (new_holder_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
-
 DO $$
 BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'key_handover_history') THEN
+    ALTER TABLE public.key_handover_history
+      ALTER COLUMN previous_holder_id DROP NOT NULL,
+      ALTER COLUMN new_holder_id DROP NOT NULL;
+    ALTER TABLE public.key_handover_history
+      DROP CONSTRAINT IF EXISTS key_handover_history_previous_holder_id_fkey;
+    ALTER TABLE public.key_handover_history
+      ADD CONSTRAINT key_handover_history_previous_holder_id_fkey
+      FOREIGN KEY (previous_holder_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
+    ALTER TABLE public.key_handover_history
+      DROP CONSTRAINT IF EXISTS key_handover_history_new_holder_id_fkey;
+    ALTER TABLE public.key_handover_history
+      ADD CONSTRAINT key_handover_history_new_holder_id_fkey
+      FOREIGN KEY (new_holder_id) REFERENCES public.profiles(id) ON DELETE SET NULL;
+  END IF;
+
   IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = 'public' AND table_name = 'execom_attendance_logs') THEN
     ALTER TABLE public.execom_attendance_logs ALTER COLUMN user_id DROP NOT NULL;
     ALTER TABLE public.execom_attendance_logs DROP CONSTRAINT IF EXISTS execom_attendance_logs_user_id_fkey;
