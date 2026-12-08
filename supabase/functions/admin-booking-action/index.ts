@@ -46,7 +46,7 @@ serve(async (req) => {
     const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey);
     const { data: profile } = await supabaseAdmin
       .from("profiles")
-      .select("role")
+      .select("role, full_name, email")
       .eq("id", user.id)
       .single();
 
@@ -59,7 +59,7 @@ serve(async (req) => {
 
     // 3. Parse request
     const { id, action } = await req.json();
-    if (!id || !["confirmed", "entry_only", "cancelled"].includes(action)) {
+    if (!id || !["confirmed", "entry_only", "cancelled", "completed"].includes(action)) {
       return new Response(JSON.stringify({ error: "Invalid parameters" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -80,7 +80,13 @@ serve(async (req) => {
       });
     }
 
-    if (booking.status !== "pending") {
+    if (action === "completed" && booking.status !== "confirmed") {
+      return new Response(JSON.stringify({ error: "Only confirmed bookings can be marked completed" }), {
+        status: 400,
+        headers: { ...corsHeaders, "Content-Type": "application/json" },
+      });
+    }
+    if (action !== "completed" && booking.status !== "pending" && !(action === "cancelled" && booking.status === "confirmed")) {
       return new Response(JSON.stringify({ error: "Booking is not pending" }), {
         status: 400,
         headers: { ...corsHeaders, "Content-Type": "application/json" },
@@ -132,7 +138,7 @@ serve(async (req) => {
     let emailSent = false;
     let smtpError = null;
     
-    if (gmailUser && gmailAppPassword && recipientEmail) {
+    if (gmailUser && gmailAppPassword && recipientEmail && action !== "completed") {
       console.log(`Sending email to ${recipientEmail} with subject: ${subject}`);
       try {
         const transporter = nodemailer.createTransport({
@@ -164,12 +170,43 @@ serve(async (req) => {
     }
 
     // Insert idempotency notification
-    if (booking.user_id) await supabaseAdmin.from("notifications").insert({
-      user_id: booking.user_id,
-      booking_id: booking.id,
-      type: "system",
-      message: notifMessage,
-    });
+    // Insert idempotency notification (only if user account still exists and not completed)
+    if (booking.user_id && action !== "completed") {
+      await supabaseAdmin.from("notifications").insert({
+        user_id: booking.user_id,
+        booking_id: booking.id,
+        type: "system",
+        message: notifMessage,
+      });
+    }
+
+    // Record Admin activity in dedicated admin_activity_logs (never Member Logs)
+    if (profile.role === "admin") {
+      const actionTypeMap: Record<string, string> = {
+        confirmed: "Booking Approved",
+        entry_only: "Booking Entry Only",
+        cancelled: "Booking Rejected",
+        completed: "Booking Completed",
+      };
+      const memberDisplay =
+        booking.profiles?.full_name || booking.member_name || recipientEmail || "Member";
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: profile.full_name,
+        admin_email: profile.email,
+        admin_role: profile.role,
+        action_category: "booking",
+        action_type: actionTypeMap[action] || "Booking Updated",
+        target_user_id: booking.user_id ?? null,
+        target_name: booking.profiles?.full_name || booking.member_name || null,
+        target_email: recipientEmail,
+        target_record_id: booking.id,
+        previous_value: booking.status?.toUpperCase(),
+        new_value: action.toUpperCase(),
+        status: "success",
+        details: `${actionTypeMap[action] || "Updated booking"} for ${memberDisplay}`,
+      });
+    }
 
     return new Response(JSON.stringify({ 
       success: true, 

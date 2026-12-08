@@ -58,7 +58,7 @@ serve(async (req) => {
 
     const { data: profile } = await supabaseAdmin
       .from("profiles")
-      .select("role")
+      .select("role, full_name, email")
       .eq("id", user.id)
       .single();
 
@@ -124,9 +124,16 @@ serve(async (req) => {
 
       const command = rpcResult.command;
 
-      await supabaseAdmin.from("audit_logs").insert({
-        action: "fingerprint_enroll_requested",
-        user_id: user.id,
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: profile.full_name,
+        admin_email: profile.email,
+        admin_role: profile.role,
+        action_category: "fingerprint",
+        action_type: "Fingerprint Registration Initiated",
+        target_record_id: command.command_id,
+        status: "success",
+        details: `Queued priority fingerprint enrollment on ${device_id}`,
       });
 
       return jsonResponse({
@@ -188,7 +195,7 @@ serve(async (req) => {
 
       const { data: existingFp, error: fetchErr } = await supabaseAdmin
         .from("fingerprints")
-        .select("id, device_id, fingerprint_id, name, roll_number")
+        .select("id, device_id, fingerprint_id, name, roll_number, position")
         .eq("id", id)
         .maybeSingle();
 
@@ -240,9 +247,29 @@ serve(async (req) => {
         );
       }
 
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `fingerprint_updated:${fingerprint.fingerprint_id}:${fingerprint.name}:${fingerprint.roll_number}${fingerprint.position ? `:${fingerprint.position}` : ""}`,
-        user_id: user.id,
+      const posUpdated = hasPosition && updates.position !== existingFp.position;
+      const actionType =
+        posUpdated && !hasName && !hasRoll
+          ? "Position Updated"
+          : "Fingerprint Updated";
+
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: profile.full_name,
+        admin_email: profile.email,
+        admin_role: profile.role,
+        action_category: "fingerprint",
+        action_type: actionType,
+        target_user_id: fingerprint.user_id ?? null,
+        target_name: fingerprint.name,
+        target_record_id: fingerprint.id,
+        previous_value: posUpdated ? (existingFp.position || "NONE") : `${existingFp.name} (${existingFp.roll_number})`,
+        new_value: posUpdated ? (fingerprint.position || "NONE") : `${fingerprint.name} (${fingerprint.roll_number})`,
+        status: "success",
+        details:
+          posUpdated && !hasName && !hasRoll
+            ? `Updated position for ${fingerprint.name} (#${fingerprint.fingerprint_id}): ${existingFp.position || "NONE"} → ${fingerprint.position || "NONE"}`
+            : `Updated fingerprint #${fingerprint.fingerprint_id}: ${fingerprint.name} (${fingerprint.roll_number})${fingerprint.position ? `, Position: ${fingerprint.position}` : ""}`,
       });
 
       return jsonResponse({ success: true, fingerprint });
@@ -272,9 +299,19 @@ serve(async (req) => {
         return jsonResponse({ error: updErr?.message || "Fingerprint not found" }, 404);
       }
 
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `fingerprint_status_${status}:${fingerprint.fingerprint_id}`,
-        user_id: user.id,
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: profile.full_name,
+        admin_email: profile.email,
+        admin_role: profile.role,
+        action_category: "fingerprint",
+        action_type: "Fingerprint Status Updated",
+        target_user_id: fingerprint.user_id ?? null,
+        target_name: fingerprint.name,
+        target_record_id: fingerprint.id,
+        new_value: status.toUpperCase(),
+        status: "success",
+        details: `Set fingerprint #${fingerprint.fingerprint_id} (${fingerprint.name}) status to ${status}`,
       });
 
       return jsonResponse({ success: true, fingerprint });
@@ -308,9 +345,20 @@ serve(async (req) => {
         return jsonResponse({ error: delErr.message }, 500);
       }
 
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `fingerprint_delete_recovered:${fp.fingerprint_id}`,
-        user_id: user.id,
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: profile.full_name,
+        admin_email: profile.email,
+        admin_role: profile.role,
+        action_category: "fingerprint",
+        action_type: "Fingerprint Deleted",
+        target_user_id: fp.user_id ?? null,
+        target_name: fp.name,
+        target_record_id: fp.id,
+        previous_value: `#${fp.fingerprint_id} (${fp.name})`,
+        new_value: "DELETED",
+        status: "success",
+        details: `Cleaned up deleted fingerprint #${fp.fingerprint_id} (${fp.name})`,
       });
 
       return jsonResponse({ success: true, recovered: true, fingerprint_id: fp.fingerprint_id });
@@ -393,9 +441,19 @@ serve(async (req) => {
         return jsonResponse({ error: cmdErr?.message || "Failed to queue delete command" }, 500);
       }
 
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `fingerprint_delete_requested:${fp.fingerprint_id}`,
-        user_id: user.id,
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: profile.full_name,
+        admin_email: profile.email,
+        admin_role: profile.role,
+        action_category: "fingerprint",
+        action_type: "Fingerprint Deletion Requested",
+        target_user_id: fp.user_id ?? null,
+        target_name: fp.name,
+        target_record_id: fp.id,
+        previous_value: `#${fp.fingerprint_id} (${fp.name})`,
+        status: "success",
+        details: `Queued deletion of fingerprint #${fp.fingerprint_id} (${fp.name}) on ${fp.device_id}`,
       });
 
       return jsonResponse({ success: true, command });

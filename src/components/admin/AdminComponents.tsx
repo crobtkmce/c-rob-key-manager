@@ -756,8 +756,8 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
       oldStatus: string;
       actionName: string;
     }) => {
-      // 1. Update booking
-      if (["confirmed", "entry_only", "cancelled"].includes(status)) {
+      // 1. Update booking via backend edge function
+      if (["confirmed", "entry_only", "cancelled", "completed"].includes(status)) {
         const {
           data: { session },
         } = await supabase!.auth.getSession();
@@ -774,9 +774,9 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
               errorMsg = errorData.error || errorMsg;
             } catch (e) {}
           }
-          throw new Error("Booking approval failed: " + errorMsg);
+          throw new Error("Booking action failed: " + errorMsg);
         }
-        if (data?.error) throw new Error("Booking approval failed: " + data.error);
+        if (data?.error) throw new Error("Booking action failed: " + data.error);
       } else {
         const { error: updateError } = await supabase!
           .from("bookings")
@@ -785,8 +785,8 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
         if (updateError) throw updateError;
       }
 
-      // 2. Create audit log
-      if (user) {
+      // 2. Only log non-admin actions to audit_logs; admin actions are logged to admin_activity_logs by the backend
+      if (user && role !== "admin") {
         const { error: logError } = await supabase!.from("audit_logs").insert({
           action: `${actionName} (from ${oldStatus})`,
           booking_id: id,
@@ -794,7 +794,6 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
         });
         if (logError) {
           console.error("Failed to insert audit log:", logError);
-          // Don't fail the whole operation if logging fails, but log it to console
         }
       }
     },
@@ -802,6 +801,7 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
       queryClient.invalidateQueries({ queryKey: ["admin_bookings"] });
       queryClient.invalidateQueries({ queryKey: ["admin_bookings_stats"] });
       queryClient.invalidateQueries({ queryKey: ["admin_audit_logs"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_activity_logs"] });
       toast.success(`Booking ${variables.status} successfully`);
       setProcessingId(null);
     },

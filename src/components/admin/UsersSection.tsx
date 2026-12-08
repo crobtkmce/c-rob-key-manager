@@ -124,6 +124,7 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
       queryClient.invalidateQueries({ queryKey: ["admin_users"] });
       queryClient.invalidateQueries({ queryKey: ["admin_users_count"] });
       queryClient.invalidateQueries({ queryKey: ["admin_execom_count"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_activity_logs"] });
       setAddOpen(false);
       setNewEmail("");
       setNewName("");
@@ -150,6 +151,7 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
       queryClient.invalidateQueries({ queryKey: ["admin_users"] });
       queryClient.invalidateQueries({ queryKey: ["admin_users_count"] });
       queryClient.invalidateQueries({ queryKey: ["admin_execom_count"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_activity_logs"] });
       setDeleteConfirm(null);
       toast.success("User successfully deleted");
     },
@@ -169,6 +171,7 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
       queryClient.invalidateQueries({ queryKey: ["admin_users"] });
       queryClient.invalidateQueries({ queryKey: ["admin_users_count"] });
       queryClient.invalidateQueries({ queryKey: ["admin_execom_count"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_activity_logs"] });
       setRoleConfirm(null);
       toast.success("User role updated");
     },

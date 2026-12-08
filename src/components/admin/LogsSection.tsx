@@ -11,6 +11,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { AdminActivityLogsTab } from "@/components/admin/AdminActivityLogsTab";
 
 function formatBookingTime(startTime?: string, durationHours?: number) {
   if (!startTime) return "—";
@@ -61,9 +62,11 @@ function formatLogTimestamp(iso?: string | null): string {
   }).format(d);
 }
 
-export function LogsSection() {
+export function LogsSection({ defaultTab = "audit" }: { defaultTab?: string } = {}) {
   const { role } = useAuth();
-  const [activeTab, setActiveTab] = useState("audit");
+  const [activeTab, setActiveTab] = useState(
+    defaultTab === "admin_activity" && role !== "admin" ? "audit" : defaultTab,
+  );
   const [exporting, setExporting] = useState(false);
 
   // Queries
@@ -90,9 +93,23 @@ export function LogsSection() {
         `,
         )
         .order("created_at", { ascending: false })
-        .limit(100);
+        .limit(150);
       if (error) throw error;
-      return data;
+      // Exclude administrative actions from Member Logs
+      return (data || []).filter((log: any) => {
+        const act = String(log.action || "").toLowerCase();
+        const isLegacyAdminAction =
+          act.startsWith("role changed") ||
+          act.startsWith("user added:") ||
+          act.startsWith("user deleted:") ||
+          act.startsWith("user role updated:") ||
+          act.startsWith("booking deleted:") ||
+          act.startsWith("admin emailed") ||
+          act.startsWith("fingerprint_");
+        if (isLegacyAdminAction) return false;
+        if (log.profiles?.role === "admin" && !log.booking_id) return false;
+        return true;
+      });
     },
   });
 
@@ -302,7 +319,12 @@ export function LogsSection() {
       </CardHeader>
       <CardContent>
         <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-          <TabsList className="grid w-full grid-cols-1 md:grid-cols-3 gap-2 h-auto bg-card border border-border/30 p-1">
+          <TabsList
+            className={cn(
+              "grid w-full grid-cols-1 gap-2 h-auto bg-card border border-border/30 p-1",
+              role === "admin" ? "md:grid-cols-4" : "md:grid-cols-3",
+            )}
+          >
             <TabsTrigger
               value="audit"
               className="py-2 data-[state=active]:bg-primary/20 data-[state=active]:text-primary"
@@ -321,6 +343,14 @@ export function LogsSection() {
             >
               ExeCom Key Access Logs
             </TabsTrigger>
+            {role === "admin" && (
+              <TabsTrigger
+                value="admin_activity"
+                className="py-2 data-[state=active]:bg-primary/20 data-[state=active]:text-primary"
+              >
+                Admin Activity Logs
+              </TabsTrigger>
+            )}
           </TabsList>
 
           {/* MEMBER LOGS TAB */}
@@ -639,6 +669,12 @@ export function LogsSection() {
               )}
             </div>
           </TabsContent>
+          {/* ADMIN ACTIVITY LOGS TAB (4th Tier — Admin Only) */}
+          {role === "admin" && (
+            <TabsContent value="admin_activity" className="space-y-4">
+              <AdminActivityLogsTab />
+            </TabsContent>
+          )}
         </Tabs>
       </CardContent>
     </Card>

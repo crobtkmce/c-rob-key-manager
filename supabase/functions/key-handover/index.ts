@@ -291,11 +291,28 @@ serve(async (req) => {
       }
 
       // 7. Audit log & in-app notification
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `Handover Requested: ${fromName} -> ${targetProfile.full_name || toEmail}`,
-        user_id: user.id,
-        booking_id: session.booking_id ?? null,
-      });
+      if (fromProfile?.role === "admin") {
+        await supabaseAdmin.from("admin_activity_logs").insert({
+          admin_id: user.id,
+          admin_name: fromProfile.full_name,
+          admin_email: fromProfile.email,
+          admin_role: fromProfile.role,
+          action_category: "key",
+          action_type: "Key Handover Initiated",
+          target_user_id: targetProfile.id,
+          target_name: targetProfile.full_name,
+          target_email: toEmail,
+          target_record_id: session_id,
+          status: "success",
+          details: `${fromName} initiated a key handover to ${targetProfile.full_name || toEmail}`,
+        });
+      } else {
+        await supabaseAdmin.from("audit_logs").insert({
+          action: `Handover Requested: ${fromName} -> ${targetProfile.full_name || toEmail}`,
+          user_id: user.id,
+          booking_id: session.booking_id ?? null,
+        });
+      }
 
       await supabaseAdmin.from("notifications").insert({
         user_id: targetProfile.id,
@@ -431,12 +448,37 @@ serve(async (req) => {
       const fromName = fromProfile?.full_name || fromProfile?.email || "Previous Holder";
       const toName = toProfile?.full_name || toProfile?.email || "New Holder";
 
-      // Audit log
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `Handover Completed: ${fromName} -> ${toName}`,
-        user_id: user.id,
-        booking_id: booking_id ?? null,
-      });
+      // Audit log (route Admin handovers to admin_activity_logs)
+      const { data: fromRoleProf } = await supabaseAdmin
+        .from("profiles")
+        .select("role")
+        .eq("id", from_user_id)
+        .maybeSingle();
+
+      if (fromRoleProf?.role === "admin") {
+        await supabaseAdmin.from("admin_activity_logs").insert({
+          admin_id: from_user_id,
+          admin_name: fromProfile?.full_name || null,
+          admin_email: fromProfile?.email || null,
+          admin_role: "admin",
+          action_category: "key",
+          action_type: "Key Handover Completed",
+          target_user_id: user.id,
+          target_name: toProfile?.full_name || null,
+          target_email: toProfile?.email || null,
+          target_record_id: completedSessionId,
+          previous_value: fromName,
+          new_value: toName,
+          status: "success",
+          details: `${fromName} handed over key session to ${toName}`,
+        });
+      } else {
+        await supabaseAdmin.from("audit_logs").insert({
+          action: `Handover Completed: ${fromName} -> ${toName}`,
+          user_id: user.id,
+          booking_id: booking_id ?? null,
+        });
+      }
 
       // In-app notifications to both users
       await supabaseAdmin.from("notifications").insert([

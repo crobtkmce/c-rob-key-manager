@@ -108,9 +108,21 @@ serve(async (req) => {
           return jsonResponse({ error: updErr.message }, 500);
         }
 
-        await supabaseAdmin.from("audit_logs").insert({
-          action: `User Role Updated: ${rawEmail} (${existingProfile.role} -> ${targetRole})`,
-          user_id: user.id,
+        await supabaseAdmin.from("admin_activity_logs").insert({
+          admin_id: user.id,
+          admin_name: callerProfile.full_name,
+          admin_email: callerProfile.email,
+          admin_role: callerProfile.role,
+          action_category: targetRole === "admin" ? "admin" : targetRole === "execom" ? "execom" : "member",
+          action_type: "Role Updated",
+          target_user_id: existingProfile.id,
+          target_name: fullName || existingProfile.full_name,
+          target_email: rawEmail,
+          target_record_id: existingProfile.id,
+          previous_value: existingProfile.role.toUpperCase(),
+          new_value: targetRole.toUpperCase(),
+          status: "success",
+          details: `Updated ${rawEmail} from ${existingProfile.role} to ${targetRole}`,
         });
 
         return jsonResponse({
@@ -159,9 +171,22 @@ serve(async (req) => {
         return jsonResponse({ error: profErr.message }, 500);
       }
 
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `User Added: ${rawEmail} (role: ${targetRole})`,
-        user_id: user.id,
+      const roleTitle = targetRole === "admin" ? "Admin" : targetRole === "execom" ? "Execom" : "Member";
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: callerProfile.full_name,
+        admin_email: callerProfile.email,
+        admin_role: callerProfile.role,
+        action_category: targetRole,
+        action_type: `${roleTitle} Added`,
+        target_user_id: newUserId,
+        target_name: displayName,
+        target_email: rawEmail,
+        target_record_id: newUserId,
+        previous_value: null,
+        new_value: targetRole.toUpperCase(),
+        status: "success",
+        details: `Created ${targetRole} account for ${displayName} (${rawEmail})`,
       });
 
       return jsonResponse({
@@ -248,9 +273,34 @@ serve(async (req) => {
           .eq("id", b.id);
       }
 
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `User Deleted: ${targetProfile.email || targetUserId} (role: ${targetProfile.role})`,
-        user_id: user.id,
+      const delCategory =
+        targetProfile.role === "admin"
+          ? "admin"
+          : targetProfile.role === "execom"
+            ? "execom"
+            : "member";
+      const delActionType =
+        targetProfile.role === "admin"
+          ? "Admin Removed"
+          : targetProfile.role === "execom"
+            ? "Execom Deleted"
+            : "Member Deleted";
+
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: callerProfile.full_name,
+        admin_email: callerProfile.email,
+        admin_role: callerProfile.role,
+        action_category: delCategory,
+        action_type: delActionType,
+        target_user_id: targetUserId,
+        target_name: targetProfile.full_name,
+        target_email: targetProfile.email,
+        target_record_id: targetUserId,
+        previous_value: targetProfile.role.toUpperCase(),
+        new_value: "DELETED",
+        status: "success",
+        details: `Deleted ${targetProfile.role} account: ${targetProfile.full_name || targetProfile.email}`,
       });
 
       const { error: delErr } = await supabaseAdmin.auth.admin.deleteUser(targetUserId);
@@ -378,10 +428,21 @@ serve(async (req) => {
       }
 
       const booker = Array.isArray(booking.profiles) ? booking.profiles[0] : booking.profiles;
-      await supabaseAdmin.from("audit_logs").insert({
-        action: `Booking Deleted: ${booker?.full_name || booker?.email || booking.user_id} (was ${booking.status})`,
-        user_id: user.id,
-        booking_id: null,
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: callerProfile.full_name,
+        admin_email: callerProfile.email,
+        admin_role: callerProfile.role,
+        action_category: "booking",
+        action_type: "Booking Deleted",
+        target_user_id: booking.user_id,
+        target_name: booker?.full_name || null,
+        target_email: booker?.email || null,
+        target_record_id: bookingId,
+        previous_value: booking.status?.toUpperCase() || null,
+        new_value: "DELETED",
+        status: "success",
+        details: `Deleted booking for ${booker?.full_name || booker?.email || booking.user_id || "Deleted Member"} (was ${booking.status})`,
       });
 
       const { error: delErr } = await supabaseAdmin

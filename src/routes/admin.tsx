@@ -47,6 +47,7 @@ const TABS = [
   { id: "fingerprints", label: "Fingerprint Data", icon: Fingerprint },
   { id: "handovers", label: "Handover History", icon: ArrowRightLeft },
   { id: "logs", label: "Member Logs", icon: FileText },
+  { id: "admin-logs", label: "Admin Activity Logs", icon: ShieldAlert },
 ];
 
 function AdminDashboard() {
@@ -177,7 +178,8 @@ function AdminDashboard() {
           {activeTab === "members" && <UsersSection filterRole="member" title="Member List" />}
           {activeTab === "admins" && <UsersSection filterRole="admin" title="Admins" />}
           {activeTab === "execom" && <UsersSection filterRole="execom" title="ExeCom Members" />}
-          {activeTab === "logs" && <LogsSection />}
+          {activeTab === "logs" && <LogsSection key="member-logs" defaultTab="audit" />}
+          {activeTab === "admin-logs" && <LogsSection key="admin-logs" defaultTab="admin_activity" />}
 
           {activeTab === "lockers" && <LockerStatusSection />}
 
