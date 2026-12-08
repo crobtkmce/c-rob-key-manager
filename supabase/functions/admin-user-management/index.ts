@@ -1,0 +1,408 @@
+import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2.7.1";
+import nodemailer from "npm:nodemailer@6.9.7";
+
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
+};
+
+function jsonResponse(body: unknown, status = 200) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
+}
+
+function isValidTkmceEmail(email: string): boolean {
+  return /^[^\s@]+@tkmce\.ac\.in$/i.test(email.trim());
+}
+
+serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+
+  try {
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader) {
+      return jsonResponse({ error: "Missing Authorization header" }, 401);
+    }
+
+    const supabaseUrl = Deno.env.get("SUPABASE_URL") ?? "";
+    const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY") ?? "";
+    const supabaseServiceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") ?? "";
+    const gmailUser = Deno.env.get("GMAIL_USER");
+    const gmailAppPassword = Deno.env.get("GMAIL_APP_PASSWORD");
+
+    const supabaseClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+    const supabaseAdmin = createClient(supabaseUrl, supabaseServiceRoleKey);
+
+    const jwt = authHeader.replace("Bearer ", "");
+    const {
+      data: { user },
+      error: userError,
+    } = await supabaseClient.auth.getUser(jwt);
+
+    if (userError || !user) {
+      return jsonResponse({ error: "Unauthorized user" }, 401);
+    }
+
+    // Strict Admin-only authorization
+    const { data: callerProfile } = await supabaseAdmin
+      .from("profiles")
+      .select("role, full_name, email")
+      .eq("id", user.id)
+      .single();
+
+    if (!callerProfile || callerProfile.role !== "admin") {
+      return jsonResponse({ error: "Forbidden: Admin privileges required." }, 403);
+    }
+
+    const body = await req.json();
+    const { action } = body;
+
+    // =========================================================================
+    // ACTION: add_user (Add or promote user to member / execom / admin)
+    // =========================================================================
+    if (action === "add_user") {
+      const rawEmail = typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+      const targetRole = typeof body.role === "string" ? body.role.trim().toLowerCase() : "member";
+      const fullName = typeof body.full_name === "string" ? body.full_name.trim() : "";
+      const phone = typeof body.phone === "string" ? body.phone.trim() : "";
+
+      if (!rawEmail || !isValidTkmceEmail(rawEmail)) {
+        return jsonResponse({ error: "Please enter a valid @tkmce.ac.in email address." }, 400);
+      }
+
+      if (!["member", "execom", "admin"].includes(targetRole)) {
+        return jsonResponse({ error: "Invalid role. Must be member, execom, or admin." }, 400);
+      }
+
+      // Check if user already exists in profiles
+      const { data: existingProfile } = await supabaseAdmin
+        .from("profiles")
+        .select("id, email, full_name, phone, role")
+        .ilike("email", rawEmail)
+        .maybeSingle();
+
+      if (existingProfile) {
+        if (existingProfile.id === user.id && targetRole !== "admin") {
+          return jsonResponse({ error: "You cannot change your own role." }, 400);
+        }
+
+        const updatePayload: Record<string, unknown> = { role: targetRole };
+        if (fullName) updatePayload.full_name = fullName;
+        if (phone) updatePayload.phone = phone;
+
+        const { data: updated, error: updErr } = await supabaseAdmin
+          .from("profiles")
+          .update(updatePayload)
+          .eq("id", existingProfile.id)
+          .select()
+          .single();
+
+        if (updErr) {
+          return jsonResponse({ error: updErr.message }, 500);
+        }
+
+        await supabaseAdmin.from("audit_logs").insert({
+          action: `User Role Updated: ${rawEmail} (${existingProfile.role} -> ${targetRole})`,
+          user_id: user.id,
+        });
+
+        return jsonResponse({
+          success: true,
+          created: false,
+          user: updated,
+          message: `${rawEmail} updated to ${targetRole}.`,
+        });
+      }
+
+      // Create new auth user + profile
+      const displayName = fullName || rawEmail.split("@")[0];
+      const { data: createdAuth, error: createErr } = await supabaseAdmin.auth.admin.createUser({
+        email: rawEmail,
+        email_confirm: true,
+        user_metadata: {
+          full_name: displayName,
+          ...(phone ? { phone } : {}),
+        },
+      });
+
+      if (createErr || !createdAuth?.user) {
+        return jsonResponse(
+          { error: createErr?.message || "Failed to create user account." },
+          400,
+        );
+      }
+
+      const newUserId = createdAuth.user.id;
+      const { data: upsertedProfile, error: profErr } = await supabaseAdmin
+        .from("profiles")
+        .upsert(
+          {
+            id: newUserId,
+            email: rawEmail,
+            full_name: displayName,
+            phone: phone || null,
+            role: targetRole,
+          },
+          { onConflict: "id" },
+        )
+        .select()
+        .single();
+
+      if (profErr) {
+        return jsonResponse({ error: profErr.message }, 500);
+      }
+
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `User Added: ${rawEmail} (role: ${targetRole})`,
+        user_id: user.id,
+      });
+
+      return jsonResponse({
+        success: true,
+        created: true,
+        user: upsertedProfile,
+        message: `${rawEmail} added as ${targetRole}.`,
+      });
+    }
+
+    // =========================================================================
+    // ACTION: delete_user (Admin-only, preserves historical audit logs)
+    // =========================================================================
+    if (action === "delete_user") {
+      const targetUserId = typeof body.target_user_id === "string" ? body.target_user_id.trim() : "";
+      if (!targetUserId) {
+        return jsonResponse({ error: "Missing target_user_id" }, 400);
+      }
+
+      if (targetUserId === user.id) {
+        return jsonResponse({ error: "You cannot delete your own account." }, 400);
+      }
+
+      const { data: targetProfile, error: targetErr } = await supabaseAdmin
+        .from("profiles")
+        .select("id, email, full_name, role")
+        .eq("id", targetUserId)
+        .single();
+
+      if (targetErr || !targetProfile) {
+        return jsonResponse({ error: "Target user not found." }, 404);
+      }
+
+      if (targetProfile.role === "admin") {
+        const { count: adminCount } = await supabaseAdmin
+          .from("profiles")
+          .select("*", { count: "exact", head: true })
+          .eq("role", "admin");
+
+        if ((adminCount ?? 0) <= 1) {
+          return jsonResponse(
+            { error: "Cannot remove the last active administrator." },
+            400,
+          );
+        }
+      }
+
+      // Check active key session
+      const { count: activeSessCount } = await supabaseAdmin
+        .from("key_sessions")
+        .select("*", { count: "exact", head: true })
+        .eq("current_holder", targetUserId)
+        .eq("status", "active");
+
+      if ((activeSessCount ?? 0) > 0) {
+        return jsonResponse(
+          { error: "Cannot delete a user who currently holds an active key session." },
+          409,
+        );
+      }
+
+      // Preserve historical bookings & handover records
+      const { count: bookingCount } = await supabaseAdmin
+        .from("bookings")
+        .select("*", { count: "exact", head: true })
+        .eq("user_id", targetUserId);
+
+      if ((bookingCount ?? 0) > 0) {
+        return jsonResponse(
+          {
+            error: `Deletion blocked: ${targetProfile.full_name || targetProfile.email} has ${bookingCount} historical booking(s) required for auditing.`,
+          },
+          409,
+        );
+      }
+
+      const { count: handoverCount } = await supabaseAdmin
+        .from("key_handover_history")
+        .select("*", { count: "exact", head: true })
+        .or(`previous_holder_id.eq.${targetUserId},new_holder_id.eq.${targetUserId}`);
+
+      if ((handoverCount ?? 0) > 0) {
+        return jsonResponse(
+          {
+            error: `Deletion blocked: ${targetProfile.full_name || targetProfile.email} has ${handoverCount} handover audit record(s) required for auditing.`,
+          },
+          409,
+        );
+      }
+
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `User Deleted: ${targetProfile.email || targetUserId} (role: ${targetProfile.role})`,
+        user_id: user.id,
+      });
+
+      const { error: delErr } = await supabaseAdmin.auth.admin.deleteUser(targetUserId);
+      if (delErr) {
+        return jsonResponse({ error: delErr.message }, 500);
+      }
+
+      return jsonResponse({ success: true });
+    }
+
+    // =========================================================================
+    // ACTION: email_key_holder (Send email to current active key holder)
+    // =========================================================================
+    if (action === "email_key_holder") {
+      const subject = typeof body.subject === "string" ? body.subject.trim() : "";
+      const message = typeof body.message === "string" ? body.message.trim() : "";
+
+      if (!subject || !message) {
+        return jsonResponse({ error: "Subject and message are required." }, 400);
+      }
+
+      const { data: activeSession, error: sessErr } = await supabaseAdmin
+        .from("key_sessions")
+        .select("id, current_holder, holder_name, holder:profiles!current_holder(id, full_name, email)")
+        .eq("status", "active")
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (sessErr) {
+        return jsonResponse({ error: sessErr.message }, 500);
+      }
+
+      if (!activeSession) {
+        return jsonResponse({ error: "There is no active key holder right now." }, 404);
+      }
+
+      const holder = Array.isArray(activeSession.holder)
+        ? activeSession.holder[0]
+        : activeSession.holder;
+      const recipientEmail = holder?.email;
+      const recipientName = holder?.full_name || activeSession.holder_name || recipientEmail;
+
+      if (!recipientEmail) {
+        return jsonResponse(
+          { error: "Current key holder does not have a registered email address." },
+          400,
+        );
+      }
+
+      if (!gmailUser || !gmailAppPassword) {
+        return jsonResponse(
+          { error: "Google SMTP credentials are not configured on the server." },
+          500,
+        );
+      }
+
+      const transporter = nodemailer.createTransport({
+        host: "smtp.gmail.com",
+        port: 465,
+        secure: true,
+        auth: { user: gmailUser, pass: gmailAppPassword },
+      });
+
+      const senderName = callerProfile.full_name || callerProfile.email || "C-ROB Admin";
+      await transporter.sendMail({
+        from: `"C-ROB Smart Key Locker" <${gmailUser}>`,
+        to: recipientEmail,
+        replyTo: callerProfile.email || undefined,
+        subject,
+        text: `Hello ${recipientName},\n\n${message}\n\n— Sent by ${senderName} via C-ROB Smart Key Locker`,
+        html: `
+          <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #111827;">
+            <h3 style="color: #0f172a; margin-bottom: 12px;">Message from C-ROB Admin</h3>
+            <p>Hello ${recipientName},</p>
+            <div style="background: #f8fafc; border-left: 4px solid #2563eb; padding: 14px 16px; margin: 16px 0; white-space: pre-wrap;">${message.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</div>
+            <p style="font-size: 12px; color: #6b7280;">Sent by ${senderName} via C-ROB Smart Key Locker</p>
+          </div>
+        `,
+      });
+
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `Admin Emailed Key Holder: ${recipientEmail} (Subject: ${subject})`,
+        user_id: user.id,
+      });
+
+      return jsonResponse({
+        success: true,
+        recipient_email: recipientEmail,
+        recipient_name: recipientName,
+      });
+    }
+
+    // =========================================================================
+    // ACTION: delete_booking (Admin-only booking deletion with audit log)
+    // =========================================================================
+    if (action === "delete_booking") {
+      const bookingId = typeof body.booking_id === "string" ? body.booking_id.trim() : "";
+      if (!bookingId) {
+        return jsonResponse({ error: "Missing booking_id" }, 400);
+      }
+
+      const { data: booking, error: bErr } = await supabaseAdmin
+        .from("bookings")
+        .select("id, user_id, status, start_time, profiles(full_name, email)")
+        .eq("id", bookingId)
+        .single();
+
+      if (bErr || !booking) {
+        return jsonResponse({ error: "Booking not found." }, 404);
+      }
+
+      // Check if an active key session is currently tied to this booking
+      const { count: activeSessCount } = await supabaseAdmin
+        .from("key_sessions")
+        .select("*", { count: "exact", head: true })
+        .eq("booking_id", bookingId)
+        .eq("status", "active");
+
+      if ((activeSessCount ?? 0) > 0) {
+        return jsonResponse(
+          { error: "Cannot delete a booking with an active key session." },
+          409,
+        );
+      }
+
+      const booker = Array.isArray(booking.profiles) ? booking.profiles[0] : booking.profiles;
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `Booking Deleted: ${booker?.full_name || booker?.email || booking.user_id} (was ${booking.status})`,
+        user_id: user.id,
+        booking_id: null,
+      });
+
+      const { error: delErr } = await supabaseAdmin
+        .from("bookings")
+        .delete()
+        .eq("id", bookingId);
+
+      if (delErr) {
+        return jsonResponse({ error: delErr.message }, 500);
+      }
+
+      return jsonResponse({ success: true });
+    }
+
+    return jsonResponse({ error: "Invalid action" }, 400);
+  } catch (error: any) {
+    console.error("admin-user-management error:", error);
+    return jsonResponse({ error: error.message || "Internal Server Error" }, 500);
+  }
+});

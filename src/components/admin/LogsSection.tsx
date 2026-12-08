@@ -28,12 +28,37 @@ function formatBookingTime(startTime?: string, durationHours?: number) {
 }
 
 function deriveStatus(action: string, bookingStatus?: string) {
-  if (bookingStatus) return bookingStatus.charAt(0).toUpperCase() + bookingStatus.slice(1);
+  if (bookingStatus) {
+    const s = bookingStatus.toLowerCase();
+    if (s === "cancelled" || s === "rejected" || s === "expired") return "Failed / Rejected";
+    if (s === "confirmed") return "Approved";
+    return bookingStatus.charAt(0).toUpperCase() + bookingStatus.slice(1);
+  }
   const lower = action.toLowerCase();
-  if (lower.includes("approve")) return "Approved";
-  if (lower.includes("reject")) return "Rejected";
-  if (lower.includes("fail") || lower.includes("cancel")) return "Failed";
+  if (lower.includes("fail") || lower.includes("reject") || lower.includes("cancel") || lower.includes("denied")) {
+    return "Failed / Rejected";
+  }
   return "Success";
+}
+
+function isNegativeStatus(statusLabel: string): boolean {
+  const lower = statusLabel.toLowerCase();
+  return lower.includes("fail") || lower.includes("reject") || lower.includes("cancel");
+}
+
+function formatLogTimestamp(iso?: string | null): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(d);
 }
 
 export function LogsSection() {
@@ -340,7 +365,7 @@ export function LogsSection() {
               </div>
             </div>
 
-            <div className="space-y-4 overflow-x-auto">
+            <div className="space-y-3 overflow-x-auto">
               {isLoadingAudit ? (
                 <div className="text-center text-muted-foreground animate-pulse py-8">
                   Loading member logs...
@@ -349,50 +374,69 @@ export function LogsSection() {
                 <div className="text-center text-muted-foreground py-8">No member logs found</div>
               ) : (
                 auditLogs?.map((log: any) => {
-                  const b = log.bookings || {};
-                  const applicant = b.profiles || {};
+                  const b = log.bookings || null;
+                  const applicant = b?.profiles || null;
+                  const actor = log.profiles || null;
+                  const displayName =
+                    applicant?.full_name ||
+                    applicant?.email ||
+                    actor?.full_name ||
+                    actor?.email ||
+                    "System";
+                  const displayRole = applicant ? "member" : actor?.role || "system";
+                  const statusLabel = deriveStatus(log.action, b?.status);
+                  const isFailed = isNegativeStatus(statusLabel);
+
                   return (
                     <div
                       key={log.id}
-                      className="bg-card/30 border border-border/30 rounded-md p-4 space-y-2 min-w-[600px]"
+                      className="bg-card/30 border border-border/30 rounded-lg p-4 min-w-[600px] hover:border-border/60 transition-colors"
                     >
-                      <div className="grid grid-cols-4 gap-4">
+                      <div className="grid grid-cols-4 gap-4 items-start">
                         <div>
-                          <div className="text-xs text-muted-foreground uppercase tracking-wider mb-1">
-                            Applicant Name
+                          <div className="text-[11px] text-muted-foreground uppercase tracking-wider mb-1">
+                            Member / Actor
                           </div>
-                          <div className="text-sm font-medium">
-                            {applicant.full_name || "Unknown"}
-                          </div>
+                          <div className="text-sm font-medium">{displayName}</div>
+                          <span className="inline-block mt-1 text-[10px] uppercase font-semibold tracking-wider px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                            {displayRole}
+                          </span>
                         </div>
                         <div>
-                          <div className="text-xs text-muted-foreground uppercase tracking-wider mb-1">
-                            Action Taken
+                          <div className="text-[11px] text-muted-foreground uppercase tracking-wider mb-1">
+                            Activity
                           </div>
-                          <div className="text-sm">{log.action}</div>
+                          <div className="text-sm font-medium text-foreground/90">{log.action}</div>
+                          {b?.start_time && (
+                            <div className="text-xs text-muted-foreground mt-1">
+                              Slot: {formatBookingTime(b.start_time, b.duration_hours)}
+                            </div>
+                          )}
                         </div>
                         <div>
-                          <div className="text-xs text-muted-foreground uppercase tracking-wider mb-1">
-                            Status
+                          <div className="text-[11px] text-muted-foreground uppercase tracking-wider mb-1">
+                            Outcome
                           </div>
-                          <div className="text-sm font-medium">
-                            {deriveStatus(log.action, b.status)}
-                          </div>
+                          <span
+                            className={cn(
+                              "inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold border",
+                              isFailed
+                                ? "bg-destructive/10 text-destructive border-destructive/30"
+                                : "bg-emerald-500/10 text-emerald-500 border-emerald-500/30",
+                            )}
+                          >
+                            {statusLabel}
+                          </span>
                         </div>
                         <div className="text-right">
-                          <div className="text-xs text-muted-foreground uppercase tracking-wider mb-1">
-                            Booking Time
+                          <div className="text-[11px] text-muted-foreground uppercase tracking-wider mb-1">
+                            Timestamp
                           </div>
-                          <div className="text-sm whitespace-nowrap">
-                            {formatBookingTime(b.start_time, b.duration_hours)}
+                          <div className="text-xs font-medium whitespace-nowrap text-foreground/80">
+                            {formatLogTimestamp(log.created_at)}
                           </div>
                         </div>
                       </div>
-                      {log.details && (
-                        <div className="text-sm text-muted-foreground bg-muted/20 p-2 rounded mt-2 border border-border/20">
-                          {log.details}
-                        </div>
-                      )}
                     </div>
                   );
                 })

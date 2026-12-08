@@ -24,22 +24,41 @@ import {
 } from "@/components/ui/table";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Search, Trash2 } from "lucide-react";
+import { Search, Trash2, UserPlus, ShieldAlert } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { useState } from "react";
 import { format } from "date-fns";
 import { supabase } from "@/lib/supabase";
 import { toast } from "sonner";
 
+async function extractFnError(error: any, fallback: string): Promise<string> {
+  let msg = error?.message || fallback;
+  try {
+    const ctx = await error?.context?.json?.();
+    if (ctx?.error) msg = ctx.error;
+  } catch {
+    // ignore
+  }
+  return msg;
+}
+
 export function UsersSection({ filterRole, title }: { filterRole?: string; title?: string } = {}) {
   const { user, role } = useAuth();
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
+  const [addOpen, setAddOpen] = useState(false);
+  const [newEmail, setNewEmail] = useState("");
+  const [newName, setNewName] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [newUserRole, setNewUserRole] = useState(filterRole || "member");
+  const [addError, setAddError] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState<{
     userId: string;
     userName: string;
     email: string;
+    targetRole: string;
   } | null>(null);
   const [roleConfirm, setRoleConfirm] = useState<{
     userId: string;
@@ -47,6 +66,25 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
     userName: string;
     currentRole: string;
   } | null>(null);
+
+  if (role !== "admin") {
+    return (
+      <Card className="panel border-destructive/30">
+        <CardContent className="flex items-center gap-3 py-8 text-destructive">
+          <ShieldAlert className="size-5 shrink-0" />
+          <div>
+            <p className="font-semibold">Access Denied</p>
+            <p className="text-sm text-muted-foreground">
+              Member, ExeCom, and Admin management is restricted to Administrators only.
+            </p>
+          </div>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  const targetRoleLabel =
+    filterRole === "admin" ? "Admin" : filterRole === "execom" ? "ExeCom" : "Member";
 
   const { data: users, isLoading } = useQuery({
     queryKey: ["admin_users", filterRole],
@@ -63,13 +101,50 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
     },
   });
 
+  const addUser = useMutation({
+    mutationFn: async () => {
+      const normalizedEmail = newEmail.trim().toLowerCase();
+      if (!/^[^\s@]+@tkmce\.ac\.in$/i.test(normalizedEmail)) {
+        throw new Error("Please enter a valid @tkmce.ac.in email address.");
+      }
+      const { data, error } = await supabase!.functions.invoke("admin-user-management", {
+        body: {
+          action: "add_user",
+          email: normalizedEmail,
+          full_name: newName.trim() || undefined,
+          phone: newPhone.trim() || undefined,
+          role: filterRole || newUserRole,
+        },
+      });
+      if (error) throw new Error(await extractFnError(error, "Failed to add user"));
+      if (data?.error) throw new Error(data.error);
+      return data;
+    },
+    onSuccess: (data) => {
+      queryClient.invalidateQueries({ queryKey: ["admin_users"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_users_count"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_execom_count"] });
+      setAddOpen(false);
+      setNewEmail("");
+      setNewName("");
+      setNewPhone("");
+      setAddError("");
+      toast.success(data?.message || `${targetRoleLabel} added successfully`);
+    },
+    onError: (e: any) => setAddError(e.message || "Failed to add user"),
+  });
+
   const deleteUser = useMutation({
     mutationFn: async (userId: string) => {
       if (user && userId === user.id) throw new Error("You cannot delete your own account.");
-      const { error } = await supabase!.rpc("admin_delete_user", {
-        target_user_id: userId,
+      const { data, error } = await supabase!.functions.invoke("admin-user-management", {
+        body: {
+          action: "delete_user",
+          target_user_id: userId,
+        },
       });
-      if (error) throw error;
+      if (error) throw new Error(await extractFnError(error, "Failed to delete user"));
+      if (data?.error) throw new Error(data.error);
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin_users"] });
@@ -84,11 +159,10 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
   const updateRole = useMutation({
     mutationFn: async ({ userId, newRole }: { userId: string; newRole: string }) => {
       if (user && userId === user.id) throw new Error("You cannot change your own role.");
-      const { error, data } = await supabase!.rpc("admin_update_user_role", {
+      const { error } = await supabase!.rpc("admin_update_user_role", {
         target_user_id: userId,
         new_role: newRole,
       });
-      if (error) throw error;
       if (error) throw error;
     },
     onSuccess: () => {
@@ -111,16 +185,29 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
   return (
     <>
       <Card className="panel fade-up">
-        <CardHeader className="flex flex-row items-center justify-between">
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <CardTitle>{title || "Member Management"}</CardTitle>
-          <div className="relative w-64">
-            <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
-            <Input
-              placeholder="Search name or email..."
-              className="pl-8"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
+              <Input
+                placeholder="Search name or email..."
+                className="pl-8"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
+            </div>
+            <Button
+              size="sm"
+              onClick={() => {
+                setAddError("");
+                setNewUserRole(filterRole || "member");
+                setAddOpen(true);
+              }}
+            >
+              <UserPlus className="mr-1.5 size-4" />
+              Add {targetRoleLabel}
+            </Button>
           </div>
         </CardHeader>
         <CardContent>
@@ -132,28 +219,30 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
                   <TableHead>Contact</TableHead>
                   <TableHead>Joined</TableHead>
                   <TableHead>Role</TableHead>
+                  <TableHead className="text-right">Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {isLoading ? (
                   <TableRow className="animate-pulse">
-                    <TableCell colSpan={4} className="text-center h-24">
-                      Loading members...
+                    <TableCell colSpan={5} className="text-center h-24">
+                      Loading {targetRoleLabel.toLowerCase()}s...
                     </TableCell>
                   </TableRow>
                 ) : filteredUsers.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={4} className="text-center h-24 text-muted-foreground">
-                      No members found
+                    <TableCell colSpan={5} className="text-center h-24 text-muted-foreground">
+                      No {targetRoleLabel.toLowerCase()}s found
                     </TableCell>
                   </TableRow>
                 ) : (
                   filteredUsers.map((u: any) => {
                     const isSelf = u.id === user?.id;
+                    const isOnlyAdmin = filterRole === "admin" && (users?.length ?? 0) <= 1;
                     return (
                       <TableRow key={u.id}>
                         <TableCell>
-                          <div className="font-medium">{u.full_name}</div>
+                          <div className="font-medium">{u.full_name || "Unnamed User"}</div>
                           <div className="text-xs text-muted-foreground font-mono mt-0.5">
                             {u.id.split("-")[0]}...
                           </div>
@@ -168,28 +257,54 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
                           {format(new Date(u.created_at), "MMM d, yyyy")}
                         </TableCell>
                         <TableCell>
-                          {role === "admin" ? (
-                            <Select
-                              value={u.role}
-                              onValueChange={(val) =>
-                                updateRole.mutate({ userId: u.id, newRole: val })
+                          <Select
+                            value={u.role}
+                            onValueChange={(val) => {
+                              if (val !== u.role) {
+                                setRoleConfirm({
+                                  userId: u.id,
+                                  newRole: val,
+                                  userName: u.full_name || u.email || "User",
+                                  currentRole: u.role,
+                                });
                               }
-                              disabled={isSelf || updateRole.isPending}
-                            >
-                              <SelectTrigger className="w-[120px] h-8 text-xs font-semibold">
-                                <SelectValue />
-                              </SelectTrigger>
-                              <SelectContent>
-                                <SelectItem value="member">Member</SelectItem>
-                                <SelectItem value="execom">ExeCom</SelectItem>
-                                <SelectItem value="admin">Admin</SelectItem>
-                              </SelectContent>
-                            </Select>
-                          ) : (
-                            <span className="text-xs uppercase font-bold tracking-wider px-2 py-1 bg-muted rounded-md text-muted-foreground border border-border/50">
-                              {u.role}
-                            </span>
-                          )}
+                            }}
+                            disabled={isSelf || updateRole.isPending}
+                          >
+                            <SelectTrigger className="w-[120px] h-8 text-xs font-semibold">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="member">Member</SelectItem>
+                              <SelectItem value="execom">ExeCom</SelectItem>
+                              <SelectItem value="admin">Admin</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-8 px-2 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                            disabled={isSelf || isOnlyAdmin || deleteUser.isPending}
+                            title={
+                              isSelf
+                                ? "Cannot delete your own account"
+                                : isOnlyAdmin
+                                  ? "Cannot remove the last active administrator"
+                                  : `Delete ${targetRoleLabel}`
+                            }
+                            onClick={() =>
+                              setDeleteConfirm({
+                                userId: u.id,
+                                userName: u.full_name || u.email || "User",
+                                email: u.email || "",
+                                targetRole: u.role,
+                              })
+                            }
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
                         </TableCell>
                       </TableRow>
                     );
@@ -200,6 +315,63 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
           </div>
         </CardContent>
       </Card>
+
+      <Dialog open={addOpen} onOpenChange={(open) => !open && setAddOpen(false)}>
+        <DialogContent className="border-sidebar-border bg-card/95 backdrop-blur-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <UserPlus className="size-5 text-primary" />
+              Add {targetRoleLabel}
+            </DialogTitle>
+            <DialogDescription>
+              Add a new {targetRoleLabel.toLowerCase()} or assign an existing registered TKMCE user
+              to the {targetRoleLabel} role.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="add-user-email">TKMCE Email Address *</Label>
+              <Input
+                id="add-user-email"
+                type="email"
+                placeholder="name@tkmce.ac.in"
+                value={newEmail}
+                onChange={(e) => {
+                  setNewEmail(e.target.value);
+                  if (addError) setAddError("");
+                }}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="add-user-name">Full Name (optional for existing users)</Label>
+              <Input
+                id="add-user-name"
+                placeholder="Full Name"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="add-user-phone">Phone (optional)</Label>
+              <Input
+                id="add-user-phone"
+                placeholder="+91 ..."
+                value={newPhone}
+                onChange={(e) => setNewPhone(e.target.value)}
+              />
+            </div>
+            {addError && <p className="text-sm text-destructive">{addError}</p>}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setAddOpen(false)} disabled={addUser.isPending}>
+              Cancel
+            </Button>
+            <Button onClick={() => addUser.mutate()} disabled={addUser.isPending}>
+              {addUser.isPending ? "Saving..." : `Add ${targetRoleLabel}`}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={!!roleConfirm} onOpenChange={(open) => !open && setRoleConfirm(null)}>
         <DialogContent className="border-sidebar-border bg-card/95 backdrop-blur-xl">

@@ -160,6 +160,9 @@ export function CurrentSession() {
       setSentConfirmation(targetEmail);
       toast.success(`Handover OTP and verification link sent to ${targetEmail}`);
       queryClient.invalidateQueries({ queryKey: ["handovers", user?.id] });
+      queryClient.invalidateQueries({ queryKey: ["held_session", user?.id] });
+      queryClient.invalidateQueries({ queryKey: ["admin_current_session"] });
+      queryClient.invalidateQueries({ queryKey: ["global_key_status"] });
     },
     onError: (e: any) => setHandoverError(e.message),
   });
@@ -194,6 +197,8 @@ export function CurrentSession() {
       );
       queryClient.invalidateQueries({ queryKey: ["handovers", user?.id] });
       queryClient.invalidateQueries({ queryKey: ["held_session", user?.id] });
+      queryClient.invalidateQueries({ queryKey: ["admin_current_session"] });
+      queryClient.invalidateQueries({ queryKey: ["global_key_status"] });
     },
     onError: (e: any) => {
       toast.error(e.message || "Failed to update handover");
@@ -203,19 +208,23 @@ export function CurrentSession() {
   if (loadingHeld || loadingUpcoming) return null;
 
   // Render Logic
-  
-
   const activeBooking = heldSession?.bookings || upcomingBooking;
 
-  if (!activeBooking && !heldSession) {
+  if (!activeBooking && !heldSession && !(pendingHandover && pendingHandover.to_user_id === user?.id)) {
     return null; // Nothing to show
   }
 
-  const start = new Date(activeBooking.start_time);
-  const end = addHours(start, activeBooking.duration_hours);
-  const timeRemaining = isAfter(now, start)
-    ? formatDistanceToNow(end)
-    : `Starts in ${formatDistanceToNow(start)}`;
+  const start = activeBooking
+    ? new Date(activeBooking.start_time)
+    : heldSession
+      ? new Date(heldSession.started_at)
+      : now;
+  const end = activeBooking ? addHours(start, activeBooking.duration_hours) : null;
+  const timeRemaining = end
+    ? isAfter(now, start)
+      ? formatDistanceToNow(end)
+      : `Starts in ${formatDistanceToNow(start)}`
+    : `Held for ${formatDistanceToNow(start)}`;
 
   return (
     <>
@@ -251,6 +260,7 @@ export function CurrentSession() {
           </AlertDescription>
         </Alert>
       )}
+      {(activeBooking || heldSession) && (
       <Card className="panel border-primary/40 bg-card/60 shadow-md relative overflow-hidden transition-all duration-300 hover:border-primary/60">
       <div className="absolute top-0 right-0 h-full w-1/2 bg-gradient-to-l from-primary/5 to-transparent pointer-events-none" />
       <CardHeader className="pb-3 relative z-10">
@@ -266,7 +276,9 @@ export function CurrentSession() {
             </CardTitle>
             <CardDescription className="text-foreground/80 mt-1 flex flex-col gap-1">
               <span>
-                {format(start, "h:mm a")} – {format(end, "h:mm a")}
+                {end
+                  ? `${format(start, "h:mm a")} – ${format(end, "h:mm a")}`
+                  : `Started at ${format(start, "h:mm a")}`}
               </span>
               {!heldSession && isAfter(now, start) && (
                 <span className="text-xs opacity-80">Please check your spam folder for OTPs.</span>
@@ -422,7 +434,8 @@ export function CurrentSession() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </Card>
+      </Card>
+      )}
     </>
   );
 }

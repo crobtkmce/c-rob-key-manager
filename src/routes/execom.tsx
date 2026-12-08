@@ -36,8 +36,6 @@ export const Route = createFileRoute("/execom")({
 const TABS = [
   { id: "overview", label: "Overview", icon: Activity },
   { id: "bookings", label: "Booking Requests", icon: Calendar },
-  { id: "members", label: "Member List", icon: Users },
-  { id: "execom", label: "ExeCom Members", icon: ShieldCheck },
   { id: "logs", label: "Member Logs", icon: FileText },
 ];
 
@@ -159,8 +157,6 @@ function ExecomDashboard() {
         <main className="flex-1 min-w-0">
           {activeTab === "overview" && <OverviewSection />}
           {activeTab === "bookings" && <BookingsSection />}
-          {activeTab === "members" && <UsersSection filterRole="member" title="Member List" />}
-          {activeTab === "execom" && <UsersSection filterRole="execom" title="ExeCom Members" />}
           {activeTab === "logs" && <LogsSection />}
         </main>
       </AnimatedSection>

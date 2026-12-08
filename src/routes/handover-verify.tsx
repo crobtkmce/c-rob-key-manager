@@ -127,6 +127,9 @@ function HandoverVerifyPage() {
       queryClient.invalidateQueries({ queryKey: ["handovers"] });
       queryClient.invalidateQueries({ queryKey: ["held_session"] });
       queryClient.invalidateQueries({ queryKey: ["global_key_status"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_current_session"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_key_handovers"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_handover_audit_history"] });
     },
     onError: (err: any) => {
       setVerifyError(err.message || "Invalid or expired OTP.");

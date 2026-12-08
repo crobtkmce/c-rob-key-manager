@@ -37,6 +37,8 @@ import {
   Clock,
   Key,
   RefreshCw,
+  Mail,
+  Trash2,
 } from "lucide-react";
 import { format } from "date-fns";
 import { useEffect, useState } from "react";
@@ -47,6 +49,8 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Table,
   TableBody,
@@ -119,8 +123,49 @@ export function OverviewSection({
 }: {
   onNavigate?: (tab: string, filter?: string) => void;
 }) {
+  const { role } = useAuth();
   const queryClient = useQueryClient();
   const [nowTick, setNowTick] = useState(() => Date.now());
+  const [emailDialogOpen, setEmailDialogOpen] = useState(false);
+  const [emailSubject, setEmailSubject] = useState("");
+  const [emailMessage, setEmailMessage] = useState("");
+
+  const sendHolderEmail = useMutation({
+    mutationFn: async () => {
+      if (!emailSubject.trim() || !emailMessage.trim()) {
+        throw new Error("Please enter both a subject and a message.");
+      }
+      const { data, error } = await supabase!.functions.invoke("admin-user-management", {
+        body: {
+          action: "email_key_holder",
+          subject: emailSubject.trim(),
+          message: emailMessage.trim(),
+        },
+      });
+      if (error) {
+        let msg = error.message || "Failed to send email";
+        try {
+          const ctx = await (error as any).context?.json?.();
+          if (ctx?.error) msg = ctx.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      if (data?.error) throw new Error(data.error);
+      return data;
+    },
+    onSuccess: (data) => {
+      toast.success(`Email sent to ${data?.recipient_name || data?.recipient_email}`);
+      setEmailDialogOpen(false);
+      setEmailSubject("");
+      setEmailMessage("");
+      queryClient.invalidateQueries({ queryKey: ["admin_audit_logs"] });
+    },
+    onError: (e: any) => {
+      toast.error(e.message || "Failed to send email");
+    },
+  });
 
   const {
     data: currentSession,
@@ -277,16 +322,57 @@ export function OverviewSection({
               LIVE KEY SESSION
             </CardTitle>
             {currentSession ? (
-              <Badge className="bg-amber-500/15 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20 font-semibold">
-                Status: KEY TAKEN
-              </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge className="bg-amber-500/15 text-amber-500 border border-amber-500/30 hover:bg-amber-500/20 font-semibold">
+                  Key Status: KEY TAKEN
+                </Badge>
+                <Badge
+                  variant="outline"
+                  className="bg-primary/10 text-primary border-primary/30 font-semibold"
+                >
+                  {currentSession.authentication_method === "handover"
+                    ? "Session: HANDED OVER (ACTIVE)"
+                    : "Session: ACTIVE"}
+                </Badge>
+                {role === "admin" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    disabled={!(currentSession.holder as any)?.email}
+                    title={
+                      (currentSession.holder as any)?.email
+                        ? `Email ${(currentSession.holder as any)?.email}`
+                        : "No registered email for current holder"
+                    }
+                    onClick={() => setEmailDialogOpen(true)}
+                  >
+                    <Mail className="mr-1.5 size-3.5" />
+                    Email Key Holder
+                  </Button>
+                )}
+              </div>
             ) : (
-              <Badge
-                variant="outline"
-                className="bg-emerald-500/10 text-emerald-500 border-emerald-500/30 font-semibold"
-              >
-                Key Status: KEY NOT TAKEN
-              </Badge>
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge
+                  variant="outline"
+                  className="bg-emerald-500/10 text-emerald-500 border-emerald-500/30 font-semibold"
+                >
+                  Key Status: KEY NOT TAKEN
+                </Badge>
+                {role === "admin" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    disabled
+                    title="No active key holder to email"
+                  >
+                    <Mail className="mr-1.5 size-3.5" />
+                    Email Key Holder
+                  </Button>
+                )}
+              </div>
             )}
           </div>
         </CardHeader>
@@ -326,6 +412,14 @@ export function OverviewSection({
                 </span>
                 <span className="font-semibold">
                   {formatRoleLabel(currentSession.role || (currentSession.holder as any)?.role)}
+                </span>
+              </div>
+              <div>
+                <span className="text-xs uppercase tracking-wider text-muted-foreground block">
+                  Registered Email
+                </span>
+                <span className="font-medium break-all">
+                  {(currentSession.holder as any)?.email || "Not available"}
                 </span>
               </div>
               <div>
@@ -568,6 +662,62 @@ export function OverviewSection({
           </CardContent>
         </Card>
       </div>
+
+      <Dialog open={emailDialogOpen} onOpenChange={(open) => !open && setEmailDialogOpen(false)}>
+        <DialogContent className="border-sidebar-border bg-card/95 backdrop-blur-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Mail className="size-5 text-primary" />
+              Email Current Key Holder
+            </DialogTitle>
+            <DialogDescription>
+              Send an email directly to{" "}
+              <strong>
+                {currentSession?.holder_name ||
+                  (currentSession?.holder as any)?.full_name ||
+                  "the current key holder"}
+              </strong>{" "}
+              ({(currentSession?.holder as any)?.email || "No email"}).
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="holder-email-subject">Subject</Label>
+              <Input
+                id="holder-email-subject"
+                placeholder="e.g. Please return the C-ROB lab key"
+                value={emailSubject}
+                onChange={(e) => setEmailSubject(e.target.value)}
+              />
+            </div>
+            <div className="grid gap-1.5">
+              <Label htmlFor="holder-email-message">Message</Label>
+              <Textarea
+                id="holder-email-message"
+                rows={4}
+                placeholder="Write your message to the current key holder..."
+                value={emailMessage}
+                onChange={(e) => setEmailMessage(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setEmailDialogOpen(false)}
+              disabled={sendHolderEmail.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => sendHolderEmail.mutate()}
+              disabled={sendHolderEmail.isPending || !emailSubject.trim() || !emailMessage.trim()}
+            >
+              {sendHolderEmail.isPending ? "Sending..." : "Send Email"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -578,6 +728,42 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
   const [search, setSearch] = useState("");
   const { user, role } = useAuth();
   const [processingId, setProcessingId] = useState<string | null>(null);
+  const [deleteBookingConfirm, setDeleteBookingConfirm] = useState<{
+    id: string;
+    memberName: string;
+    dateLabel: string;
+    status: string;
+  } | null>(null);
+
+  const deleteBooking = useMutation({
+    mutationFn: async (bookingId: string) => {
+      const { data, error } = await supabase!.functions.invoke("admin-user-management", {
+        body: { action: "delete_booking", booking_id: bookingId },
+      });
+      if (error) {
+        let msg = error.message || "Failed to delete booking";
+        try {
+          const ctx = await (error as any).context?.json?.();
+          if (ctx?.error) msg = ctx.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      if (data?.error) throw new Error(data.error);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin_bookings"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_bookings_stats"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_audit_logs"] });
+      queryClient.invalidateQueries({ queryKey: ["daily_schedule"] });
+      setDeleteBookingConfirm(null);
+      toast.success("Booking deleted successfully");
+    },
+    onError: (e: any) => {
+      toast.error(e.message || "Failed to delete booking");
+    },
+  });
 
   const {
     data: bookings,
@@ -687,6 +873,8 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
       const matchesStatus =
         statusFilter === "All" ||
         (statusFilter === "Approved" && b.status === "confirmed") ||
+        (statusFilter === "Entry Only" && b.status === "entry_only") ||
+        (statusFilter === "Completed" && b.status === "completed") ||
         (statusFilter === "Rejected" && (b.status === "rejected" || b.status === "cancelled")) ||
         (statusFilter === "Pending" && b.status === "pending");
 
@@ -726,8 +914,8 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
-          <div className="flex items-center gap-1.5 p-1 bg-muted/30 rounded-lg border border-border/50">
-            {["All", "Pending", "Approved", "Entry Only", "Rejected"].map((s) => (
+          <div className="flex flex-wrap items-center gap-1.5 p-1 bg-muted/30 rounded-lg border border-border/50">
+            {["All", "Pending", "Approved", "Entry Only", "Completed", "Rejected"].map((s) => (
               <button
                 key={s}
                 onClick={() => setStatusFilter(s)}
@@ -951,21 +1139,23 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
                               </span>
                             )}
 
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  className="h-7 w-7 p-0 ml-auto"
-                                  disabled={isProcessing}
-                                >
-                                  <MoreHorizontal className="size-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end">
-                                <DropdownMenuItem disabled>View Details</DropdownMenuItem>
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 w-7 p-0 ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
+                              disabled={isProcessing || deleteBooking.isPending}
+                              title="Delete Booking"
+                              onClick={() =>
+                                setDeleteBookingConfirm({
+                                  id: b.id,
+                                  memberName: b.profiles?.full_name || b.profiles?.email || "Unknown",
+                                  dateLabel: `${format(new Date(b.start_time), "PPP p")}`,
+                                  status: b.status,
+                                })
+                              }
+                            >
+                              <Trash2 className="size-3.5" />
+                            </Button>
                           </div>
                         </TableCell>
                       )}
@@ -977,6 +1167,58 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
           </Table>
         </div>
       </CardContent>
+
+      <Dialog
+        open={!!deleteBookingConfirm}
+        onOpenChange={(open) => !open && setDeleteBookingConfirm(null)}
+      >
+        <DialogContent className="border-sidebar-border bg-card/95 backdrop-blur-xl">
+          <DialogHeader>
+            <DialogTitle className="text-destructive flex items-center gap-2">
+              <Trash2 className="size-5" />
+              Delete Booking Request
+            </DialogTitle>
+            <DialogDescription className="pt-2">
+              Are you sure you want to permanently delete this booking request? An audit log entry
+              will be preserved.
+              <div className="mt-3 p-3 rounded-md bg-destructive/10 border border-destructive/20 text-sm text-foreground space-y-1">
+                <p>
+                  <span className="text-muted-foreground">Member:</span>{" "}
+                  {deleteBookingConfirm?.memberName}
+                </p>
+                <p>
+                  <span className="text-muted-foreground">Slot:</span>{" "}
+                  {deleteBookingConfirm?.dateLabel}
+                </p>
+                <p>
+                  <span className="text-muted-foreground">Status:</span>{" "}
+                  <span className="uppercase font-semibold">{deleteBookingConfirm?.status}</span>
+                </p>
+              </div>
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setDeleteBookingConfirm(null)}
+              disabled={deleteBooking.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleteBooking.isPending}
+              onClick={() => {
+                if (deleteBookingConfirm) {
+                  deleteBooking.mutate(deleteBookingConfirm.id);
+                }
+              }}
+            >
+              {deleteBooking.isPending ? "Deleting..." : "Delete Booking"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </Card>
   );
 }

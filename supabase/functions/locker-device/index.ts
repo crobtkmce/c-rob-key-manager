@@ -1019,6 +1019,12 @@ serve(async (req) => {
         return jsonResponse({ error: insErr.message }, 500);
       }
 
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `Key Issued (${authMethod.toUpperCase()}): ${resolvedHolderName} (${resolvedRole})`,
+        user_id: resolvedUserId,
+        booking_id: resolvedBookingId,
+      });
+
       await supabaseAdmin
         .from("hardware_devices")
         .update({ is_online: true, last_seen_at: nowIso, last_heartbeat_at: nowIso })
@@ -1076,6 +1082,12 @@ serve(async (req) => {
       const durationSeconds = Number.isNaN(startedMs)
         ? 0
         : Math.max(0, Math.floor((endedMs - startedMs) / 1000));
+
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `Key Returned: ${activeSession.holder_name || "Key Holder"} (Duration: ${durationSeconds}s)`,
+        user_id: activeSession.current_holder,
+        booking_id: activeSession.booking_id,
+      });
 
       await supabaseAdmin
         .from("hardware_devices")

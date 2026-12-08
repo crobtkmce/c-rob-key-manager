@@ -1,5 +1,14 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { CalendarClock, Fingerprint, KeyRound, Radar, ShieldCheck, Smartphone } from "lucide-react";
+import {
+  ArrowRight,
+  CalendarClock,
+  CheckCircle2,
+  Fingerprint,
+  KeyRound,
+  Radar,
+  ShieldCheck,
+  Smartphone,
+} from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -65,40 +74,60 @@ function Landing() {
       <CrobBackground variant="hero" />
 
       {/* ── Header ── */}
-      <header className="sticky top-0 z-30 border-b border-border/50 bg-background/60 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-4">
-          <Link to="/" className="flex items-center gap-2">
+      <header className="sticky top-0 z-30 border-b border-border/50 bg-background/75 backdrop-blur-xl">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-5 py-3.5">
+          <Link to="/" className="flex items-center gap-2 transition-opacity hover:opacity-90">
             <CrobLogo size="sm" />
           </Link>
-          <div className="flex items-center gap-2">
-            <Button asChild variant="default" size="sm">
-              <Link to="/login">Sign In</Link>
+          <nav className="hidden items-center gap-6 text-sm font-medium text-muted-foreground md:flex">
+            <a href="#how-it-works" className="transition-colors hover:text-foreground">
+              How it works
+            </a>
+            <a href="#access-levels" className="transition-colors hover:text-foreground">
+              Access levels
+            </a>
+            <Link to="/guidelines" className="transition-colors hover:text-foreground">
+              Guidelines
+            </Link>
+          </nav>
+          <div className="flex items-center gap-2.5">
+            <Button asChild variant="default" size="sm" className="shadow-sm">
+              <Link to="/login">
+                Sign In
+                <ArrowRight className="ml-1.5 size-3.5" />
+              </Link>
             </Button>
           </div>
         </div>
       </header>
 
       {/* ── Hero Section ── */}
-      <section className="relative border-b border-border/50">
-        <div className="relative z-10 mx-auto flex max-w-6xl items-center gap-12 px-5 py-28 md:py-36">
+      <section className="relative overflow-hidden border-b border-border/50">
+        <div className="relative z-10 mx-auto flex max-w-6xl items-center gap-12 px-5 py-20 md:py-28 lg:py-32">
           {/* Left — text content */}
           <div className="flex-1">
-            <span className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-1.5 text-[11px] font-semibold tracking-[0.18em] text-primary">
-              🤖 C-ROB Smart Key Locker
+            <span className="inline-flex items-center gap-2 rounded-full border border-primary/40 bg-primary/10 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-[0.18em] text-primary shadow-sm">
+              <ShieldCheck className="size-3.5" />
+              C-ROB Smart Key Locker · TKMCE
             </span>
 
-            <h1 className="mt-7 max-w-2xl text-4xl font-bold leading-tight md:text-5xl lg:text-6xl">
+            <h1 className="mt-6 max-w-2xl text-4xl font-bold tracking-tight leading-[1.12] md:text-5xl lg:text-6xl">
               The lab key, <GradientText>under control</GradientText>
             </h1>
 
             <p className="mt-5 max-w-xl text-base leading-relaxed text-muted-foreground md:text-lg">
-              C-ROB Smart Key Locker replaces the sign-out register with a hardware locker and a
-              booking system. Members reserve a slot and unlock with an OTP; Execom members use
-              fingerprint access. Every handover is logged.
+              C-ROB Smart Key Locker replaces the manual sign-out register with a connected hardware
+              locker and role-based booking system. Members unlock with time-bound OTPs; Execom and
+              Admins use instant fingerprint access with full handover tracking.
             </p>
 
-            <div className="mt-9 flex flex-wrap gap-3">
-              <Button asChild size="lg" variant="crobSecondary" className="w-full sm:w-[320px]">
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:items-center">
+              <Button
+                asChild
+                size="lg"
+                variant="crobSecondary"
+                className="w-full sm:w-[300px] shadow-md transition-transform hover:-translate-y-0.5"
+              >
                 <Link to="/login">
                   <svg
                     className="mr-2 h-4 w-4 bg-white rounded-full"
@@ -126,26 +155,44 @@ function Landing() {
                   Continue with Google
                 </Link>
               </Button>
+              <Button asChild size="lg" variant="outline" className="w-full sm:w-auto">
+                <a href="#how-it-works">Learn How It Works</a>
+              </Button>
             </div>
 
-            <p className="mt-4 text-xs text-muted-foreground">
-              Access is strictly restricted to @tkmce.ac.in accounts.
-            </p>
+            <div className="mt-5 flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="size-3.5 text-primary" />
+                Restricted to @tkmce.ac.in accounts
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="size-3.5 text-primary" />
+                Real-time key custody &amp; OTP handovers
+              </span>
+            </div>
           </div>
 
           {/* Right — robot illustration (hidden on mobile) */}
-          <div className="hidden md:block">
+          <div className="hidden md:flex md:items-center md:justify-center">
             <CrobRobot size="lg" />
           </div>
         </div>
       </section>
 
       {/* ── How Booking Works ── */}
-      <section className="mx-auto max-w-6xl px-5 py-20">
+      <section id="how-it-works" className="mx-auto max-w-6xl px-5 py-20">
         <AnimatedSection>
-          <h2 className="text-center text-2xl font-bold md:text-3xl">
-            How <GradientText>booking</GradientText> works
-          </h2>
+          <div className="text-center">
+            <span className="text-xs font-semibold uppercase tracking-[0.2em] text-primary">
+              Workflow
+            </span>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight md:text-3xl">
+              How <GradientText>booking</GradientText> works
+            </h2>
+            <p className="mx-auto mt-2 max-w-lg text-sm text-muted-foreground">
+              From reserving a time slot to returning the key, every step is verified and logged.
+            </p>
+          </div>
         </AnimatedSection>
 
         <div className="mt-12 grid gap-4 md:grid-cols-2 lg:grid-cols-4">
@@ -163,11 +210,16 @@ function Landing() {
       </section>
 
       {/* ── Two Levels of Access ── */}
-      <section className="mx-auto max-w-6xl px-5 pb-24">
+      <section id="access-levels" className="mx-auto max-w-6xl px-5 pb-24">
         <AnimatedSection>
-          <h2 className="text-center text-2xl font-bold md:text-3xl">
-            Two levels of <GradientText>access</GradientText>
-          </h2>
+          <div className="text-center">
+            <span className="text-xs font-semibold uppercase tracking-[0.2em] text-accent">
+              Roles &amp; Permissions
+            </span>
+            <h2 className="mt-2 text-2xl font-bold tracking-tight md:text-3xl">
+              Two levels of <GradientText>access</GradientText>
+            </h2>
+          </div>
         </AnimatedSection>
 
         <div className="mt-12 grid gap-5 md:grid-cols-2">

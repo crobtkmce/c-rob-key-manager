@@ -1,10 +1,11 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, Navigate } from "@tanstack/react-router";
 import { Search, User, Filter } from "lucide-react";
 import { ExecomPageHeading } from "@/components/execom/ExecomLayout";
 import { StatusBadge } from "@/components/execom/StatusBadge";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
+import { useAuth } from "@/hooks/useAuth";
 import { mockMembers } from "@/lib/mock-data";
 import { useState } from "react";
 
@@ -13,7 +14,12 @@ export const Route = createFileRoute("/execom/members")({
 });
 
 function MembersPage() {
+  const { role, loading } = useAuth();
   const [searchTerm, setSearchTerm] = useState("");
+
+  if (!loading && role !== "admin") {
+    return <Navigate to="/access-denied" replace />;
+  }
 
   const filteredMembers = mockMembers.filter(
     (m) =>

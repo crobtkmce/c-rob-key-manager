@@ -132,7 +132,7 @@ serve(async (req) => {
       }
 
       const booking = Array.isArray(session.bookings) ? session.bookings[0] : session.bookings;
-      if (!booking || booking.status !== "confirmed") {
+      if (session.booking_id && (!booking || booking.status !== "confirmed")) {
         return jsonResponse({ error: "Associated booking is not confirmed." }, 400);
       }
 
@@ -144,7 +144,10 @@ serve(async (req) => {
         .single();
 
       // Ordinary users cannot initiate handover after their authorized booking period has ended
-      if (!fromProfile || !["execom", "admin"].includes(fromProfile.role)) {
+      if (
+        booking &&
+        (!fromProfile || !["execom", "admin"].includes(fromProfile.role))
+      ) {
         const endTime = new Date(booking.start_time);
         endTime.setHours(endTime.getHours() + booking.duration_hours);
         if (new Date() >= endTime) {
@@ -289,11 +292,9 @@ serve(async (req) => {
 
       // 7. Audit log & in-app notification
       await supabaseAdmin.from("audit_logs").insert({
-        action_type: "handover_requested",
+        action: `Handover Requested: ${fromName} -> ${targetProfile.full_name || toEmail}`,
         user_id: user.id,
-        target_id: targetProfile.id,
-        booking_id: session.booking_id,
-        description: `${fromName} initiated a key handover request to ${targetProfile.full_name || toEmail}.`,
+        booking_id: session.booking_id ?? null,
       });
 
       await supabaseAdmin.from("notifications").insert({
@@ -432,11 +433,9 @@ serve(async (req) => {
 
       // Audit log
       await supabaseAdmin.from("audit_logs").insert({
-        action_type: "handover_completed",
+        action: `Handover Completed: ${fromName} -> ${toName}`,
         user_id: user.id,
-        target_id: from_user_id,
-        booking_id,
-        description: `${fromName} handed over key session (${completedSessionId}) to ${toName} after OTP verification.`,
+        booking_id: booking_id ?? null,
       });
 
       // In-app notifications to both users
@@ -494,6 +493,7 @@ serve(async (req) => {
           booking_id,
           from_name: fromName,
           to_name: toName,
+          to_role: toProfile?.role ?? "member",
           is_execom: toProfile?.role === "execom",
         },
       });
@@ -535,11 +535,9 @@ serve(async (req) => {
         : handover.key_sessions?.booking_id;
 
       await supabaseAdmin.from("audit_logs").insert({
-        action_type: "handover_rejected",
+        action: `Handover Rejected: ${handover.to_profile?.full_name || "Recipient"} declined request from ${handover.from_profile?.full_name || "sender"}`,
         user_id: user.id,
-        target_id: handover.from_user_id,
-        booking_id: bookingId,
-        description: `${handover.to_profile?.full_name || "Recipient"} declined the key handover request from ${handover.from_profile?.full_name || "sender"}.`,
+        booking_id: bookingId ?? null,
       });
 
       if (transporter && handover.from_profile?.email) {

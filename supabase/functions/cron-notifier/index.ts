@@ -70,21 +70,23 @@ serve(async (req) => {
             .limit(1);
 
           if (!existingOtp || existingOtp.length === 0) {
-            // Generate a cryptographically secure 6-digit OTP
-            const array = new Uint32Array(1);
-            crypto.getRandomValues(array);
-            const otp = (Math.floor(array[0] % 900000) + 100000).toString();
+            const OTP_HMAC_KEY = Deno.env.get("OTP_HMAC_KEY");
+            if (!OTP_HMAC_KEY) {
+              console.error("Critical: OTP_HMAC_KEY environment variable is missing. Failing closed to prevent insecure OTP generation.");
+              continue;
+            }
 
-            // Hash the OTP (SHA-256)
-            const encoder = new TextEncoder();
-            const data = encoder.encode(otp);
-            const hashBuffer = await crypto.subtle.digest("SHA-256", data);
-            const hashArray = Array.from(new Uint8Array(hashBuffer));
-            const otp_hash = hashArray.map((b) => b.toString(16).padStart(2, "0")).join("");
+            // Generate a cryptographically secure 6-digit OTP (digits 1-9 only, no 0s)
+            const otp = generateOtp(6);
+
+            // Hash the OTP using keyed HMAC-SHA-256
+            const otp_hash = await computeHmacSha256(OTP_HMAC_KEY, otp);
+            const locker_id = booking.locker_id || "MAIN_DOOR_1";
 
             // Insert into otps table
             const { error: insertError } = await supabaseAdmin.from("otps").insert({
               booking_id: booking.id,
+              locker_id: locker_id,
               otp_hash: otp_hash,
               valid_from: startTime.toISOString(),
               valid_until: validUntil.toISOString(),
@@ -392,4 +394,44 @@ async function sendEmail(to: string | string[], subject: string, text: string) {
   } catch (err: any) {
     console.error("Nodemailer failed:", err.message);
   }
+}
+
+/**
+ * Generate a cryptographically secure numeric OTP of the specified length.
+ * Every digit is independently and randomly selected from 1 to 9 (inclusive).
+ * The digit 0 is never generated.
+ */
+export function generateOtp(length = 6): string {
+  const digits: number[] = [];
+  const buffer = new Uint8Array(length * 2);
+  while (digits.length < length) {
+    crypto.getRandomValues(buffer);
+    for (let i = 0; i < buffer.length && digits.length < length; i++) {
+      // 252 is the highest multiple of 9 <= 255 (28 * 9 = 252).
+      // Discarding values >= 252 avoids modulo bias across digits 1-9.
+      if (buffer[i] < 252) {
+        digits.push((buffer[i] % 9) + 1);
+      }
+    }
+  }
+  return digits.join("");
+}
+
+/**
+ * Compute keyed HMAC-SHA-256 hex string using Web Crypto API
+ */
+export async function computeHmacSha256(keyStr: string, message: string): Promise<string> {
+  const encoder = new TextEncoder();
+  const keyData = encoder.encode(keyStr);
+  const cryptoKey = await crypto.subtle.importKey(
+    "raw",
+    keyData,
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const signature = await crypto.subtle.sign("HMAC", cryptoKey, encoder.encode(message));
+  return Array.from(new Uint8Array(signature))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
 }
