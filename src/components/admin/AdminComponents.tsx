@@ -49,8 +49,6 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import {
   Table,
   TableBody,
@@ -126,46 +124,63 @@ export function OverviewSection({
   const { role } = useAuth();
   const queryClient = useQueryClient();
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [emailDialogOpen, setEmailDialogOpen] = useState(false);
-  const [emailSubject, setEmailSubject] = useState("");
-  const [emailMessage, setEmailMessage] = useState("");
+  const [openingGmail, setOpeningGmail] = useState(false);
 
-  const sendHolderEmail = useMutation({
-    mutationFn: async () => {
-      if (!emailSubject.trim() || !emailMessage.trim()) {
-        throw new Error("Please enter both a subject and a message.");
+  async function handleEmailKeyHolder() {
+    if (!supabase) {
+      toast.error("Unable to connect to database.");
+      return;
+    }
+    setOpeningGmail(true);
+    try {
+      const { data: latestSession, error: sessErr } = await supabase
+        .from("key_sessions")
+        .select("id, current_holder, holder:profiles!current_holder(id, full_name, role, email)")
+        .eq("status", "active")
+        .order("started_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      if (sessErr) {
+        throw new Error(sessErr.message || "Failed to retrieve active key session.");
       }
-      const { data, error } = await supabase!.functions.invoke("admin-user-management", {
-        body: {
-          action: "email_key_holder",
-          subject: emailSubject.trim(),
-          message: emailMessage.trim(),
-        },
-      });
-      if (error) {
-        let msg = error.message || "Failed to send email";
-        try {
-          const ctx = await (error as any).context?.json?.();
-          if (ctx?.error) msg = ctx.error;
-        } catch {
-          // ignore
-        }
-        throw new Error(msg);
+
+      if (!latestSession) {
+        toast.error("No active key holder found.");
+        return;
       }
-      if (data?.error) throw new Error(data.error);
-      return data;
-    },
-    onSuccess: (data) => {
-      toast.success(`Email sent to ${data?.recipient_name || data?.recipient_email}`);
-      setEmailDialogOpen(false);
-      setEmailSubject("");
-      setEmailMessage("");
-      queryClient.invalidateQueries({ queryKey: ["admin_audit_logs"] });
-    },
-    onError: (e: any) => {
-      toast.error(e.message || "Failed to send email");
-    },
-  });
+
+      const holderObj = Array.isArray(latestSession.holder)
+        ? latestSession.holder[0]
+        : latestSession.holder;
+      let rawEmail: string | null = (holderObj as any)?.email ?? null;
+
+      if (!rawEmail && latestSession.current_holder) {
+        const { data: prof } = await supabase
+          .from("profiles")
+          .select("email")
+          .eq("id", latestSession.current_holder)
+          .maybeSingle();
+        rawEmail = prof?.email ?? null;
+      }
+
+      const trimmedEmail = typeof rawEmail === "string" ? rawEmail.trim() : "";
+      if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+        toast.error("Current key holder's email address is unavailable.");
+        return;
+      }
+
+      const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(trimmedEmail)}`;
+      const opened = window.open(gmailUrl, "_blank", "noopener,noreferrer");
+      if (!opened) {
+        toast.error("Popup was blocked by your browser. Please allow popups and try again.");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to open Gmail for current key holder.");
+    } finally {
+      setOpeningGmail(false);
+    }
+  }
 
   const {
     data: currentSession,
@@ -339,16 +354,16 @@ export function OverviewSection({
                     size="sm"
                     variant="outline"
                     className="h-7 text-xs"
-                    disabled={!(currentSession.holder as any)?.email}
+                    disabled={openingGmail}
                     title={
                       (currentSession.holder as any)?.email
                         ? `Email ${(currentSession.holder as any)?.email}`
-                        : "No registered email for current holder"
+                        : "Email current key holder via Gmail"
                     }
-                    onClick={() => setEmailDialogOpen(true)}
+                    onClick={handleEmailKeyHolder}
                   >
                     <Mail className="mr-1.5 size-3.5" />
-                    Email Key Holder
+                    {openingGmail ? "Opening Gmail..." : "Email Key Holder"}
                   </Button>
                 )}
               </div>
@@ -365,11 +380,12 @@ export function OverviewSection({
                     size="sm"
                     variant="outline"
                     className="h-7 text-xs"
-                    disabled
-                    title="No active key holder to email"
+                    disabled={openingGmail}
+                    onClick={handleEmailKeyHolder}
+                    title="Email current key holder via Gmail"
                   >
                     <Mail className="mr-1.5 size-3.5" />
-                    Email Key Holder
+                    {openingGmail ? "Checking..." : "Email Key Holder"}
                   </Button>
                 )}
               </div>
@@ -662,62 +678,6 @@ export function OverviewSection({
           </CardContent>
         </Card>
       </div>
-
-      <Dialog open={emailDialogOpen} onOpenChange={(open) => !open && setEmailDialogOpen(false)}>
-        <DialogContent className="border-sidebar-border bg-card/95 backdrop-blur-xl">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <Mail className="size-5 text-primary" />
-              Email Current Key Holder
-            </DialogTitle>
-            <DialogDescription>
-              Send an email directly to{" "}
-              <strong>
-                {currentSession?.holder_name ||
-                  (currentSession?.holder as any)?.full_name ||
-                  "the current key holder"}
-              </strong>{" "}
-              ({(currentSession?.holder as any)?.email || "No email"}).
-            </DialogDescription>
-          </DialogHeader>
-          <div className="grid gap-4 py-3">
-            <div className="grid gap-1.5">
-              <Label htmlFor="holder-email-subject">Subject</Label>
-              <Input
-                id="holder-email-subject"
-                placeholder="e.g. Please return the C-ROB lab key"
-                value={emailSubject}
-                onChange={(e) => setEmailSubject(e.target.value)}
-              />
-            </div>
-            <div className="grid gap-1.5">
-              <Label htmlFor="holder-email-message">Message</Label>
-              <Textarea
-                id="holder-email-message"
-                rows={4}
-                placeholder="Write your message to the current key holder..."
-                value={emailMessage}
-                onChange={(e) => setEmailMessage(e.target.value)}
-              />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button
-              variant="outline"
-              onClick={() => setEmailDialogOpen(false)}
-              disabled={sendHolderEmail.isPending}
-            >
-              Cancel
-            </Button>
-            <Button
-              onClick={() => sendHolderEmail.mutate()}
-              disabled={sendHolderEmail.isPending || !emailSubject.trim() || !emailMessage.trim()}
-            >
-              {sendHolderEmail.isPending ? "Sending..." : "Send Email"}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
     </div>
   );
 }
