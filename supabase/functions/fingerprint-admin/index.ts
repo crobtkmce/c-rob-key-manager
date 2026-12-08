@@ -138,10 +138,10 @@ serve(async (req) => {
     }
 
     // ==========================================
-    // ACTION: rename / update_metadata (name and/or roll_number)
+    // ACTION: rename / update_metadata / update_position (name, roll_number, and/or position)
     // ==========================================
-    if (action === "rename" || action === "update_metadata") {
-      const { id, name, fingerprint_name, roll_number, rollNumber } = body;
+    if (action === "rename" || action === "update_metadata" || action === "update_position") {
+      const { id, name, fingerprint_name, roll_number, rollNumber, position } = body;
       if (!id || typeof id !== "string") {
         return jsonResponse({ error: "Valid fingerprint id is required" }, 400);
       }
@@ -150,12 +150,16 @@ serve(async (req) => {
       const rawRoll = roll_number !== undefined ? roll_number : rollNumber;
       const hasName = rawName !== undefined;
       const hasRoll = rawRoll !== undefined;
+      const hasPosition = position !== undefined;
 
-      if (!hasName && !hasRoll) {
-        return jsonResponse({ error: "At least one of name or roll_number is required" }, 400);
+      if (!hasName && !hasRoll && !hasPosition) {
+        return jsonResponse(
+          { error: "At least one of name, roll_number, or position is required" },
+          400
+        );
       }
 
-      const updates: Record<string, string> = {};
+      const updates: Record<string, string | null> = {};
 
       if (hasName) {
         const trimmedName = typeof rawName === "string" ? rawName.trim() : "";
@@ -171,6 +175,15 @@ serve(async (req) => {
           return jsonResponse({ error: "Valid roll_number (1-64 chars) is required" }, 400);
         }
         updates.roll_number = trimmedRoll;
+      }
+
+      if (hasPosition) {
+        const normalizedPosition =
+          typeof position === "string" ? position.trim().toUpperCase() : "";
+        if (normalizedPosition.length > 64) {
+          return jsonResponse({ error: "Position must be 64 characters or fewer" }, 400);
+        }
+        updates.position = normalizedPosition.length > 0 ? normalizedPosition : null;
       }
 
       const { data: existingFp, error: fetchErr } = await supabaseAdmin
@@ -228,7 +241,7 @@ serve(async (req) => {
       }
 
       await supabaseAdmin.from("audit_logs").insert({
-        action: `fingerprint_updated:${fingerprint.fingerprint_id}:${fingerprint.name}:${fingerprint.roll_number}`,
+        action: `fingerprint_updated:${fingerprint.fingerprint_id}:${fingerprint.name}:${fingerprint.roll_number}${fingerprint.position ? `:${fingerprint.position}` : ""}`,
         user_id: user.id,
       });
 

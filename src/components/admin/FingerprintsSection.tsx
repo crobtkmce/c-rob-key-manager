@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, formatDistanceToNow } from "date-fns";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   Fingerprint,
   HelpCircle,
@@ -13,11 +14,13 @@ import {
   Trash2,
   Wifi,
   WifiOff,
+  X,
   XCircle,
   FolderSync,
 } from "lucide-react";
 import { toast } from "sonner";
 
+import { useAuth } from "@/hooks/useAuth";
 import { supabase } from "@/lib/supabase";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -46,6 +49,7 @@ export interface FingerprintRecord {
   device_id: string;
   name: string;
   roll_number: string;
+  position?: string | null;
   status: "execom" | "admin" | "revoked" | "inactive";
   enrollment_status: "pending" | "completed" | "failed" | "deleting";
   created_at: string;
@@ -275,6 +279,8 @@ async function invokeFingerprintAdmin<T = Record<string, unknown>>(
 }
 
 export function FingerprintsSection() {
+  const { role } = useAuth();
+  const isAdmin = role === "admin";
   const queryClient = useQueryClient();
 
   const [enrollConfirmOpen, setEnrollConfirmOpen] = useState(false);
@@ -282,6 +288,9 @@ export function FingerprintsSection() {
   const [renameTarget, setRenameTarget] = useState<FingerprintRecord | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [rollNumberValue, setRollNumberValue] = useState("");
+  const [positionValue, setPositionValue] = useState("");
+  const [editingPositionId, setEditingPositionId] = useState<string | null>(null);
+  const [inlinePositionValue, setInlinePositionValue] = useState("");
   const [editError, setEditError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FingerprintRecord | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
@@ -557,22 +566,26 @@ export function FingerprintsSection() {
       id,
       name,
       roll_number,
+      position,
     }: {
       id: string;
       name: string;
       roll_number: string;
+      position: string;
     }) => {
       return await invokeFingerprintAdmin<{ success: boolean; fingerprint: FingerprintRecord }>({
         action: "rename",
         id,
         name,
         roll_number,
+        position: position.trim().toUpperCase(),
       });
     },
     onSuccess: (res) => {
       setRenameTarget(null);
       setRenameValue("");
       setRollNumberValue("");
+      setPositionValue("");
       setEditError(null);
       if (res?.fingerprint) {
         queryClient.setQueryData<FingerprintRecord[]>(["admin_fingerprints"], (prev) =>
@@ -586,6 +599,30 @@ export function FingerprintsSection() {
       const msg = err.message || "Failed to update fingerprint details.";
       setEditError(msg);
       toast.error(msg);
+    },
+  });
+
+  const updatePositionMutation = useMutation({
+    mutationFn: async ({ id, position }: { id: string; position: string }) => {
+      return await invokeFingerprintAdmin<{ success: boolean; fingerprint: FingerprintRecord }>({
+        action: "update_position",
+        id,
+        position: position.trim().toUpperCase(),
+      });
+    },
+    onSuccess: (res) => {
+      setEditingPositionId(null);
+      setInlinePositionValue("");
+      if (res?.fingerprint) {
+        queryClient.setQueryData<FingerprintRecord[]>(["admin_fingerprints"], (prev) =>
+          prev ? prev.map((fp) => (fp.id === res.fingerprint.id ? res.fingerprint : fp)) : prev,
+        );
+      }
+      queryClient.invalidateQueries({ queryKey: ["admin_fingerprints"] });
+      toast.success("Position updated.");
+    },
+    onError: (err: Error) => {
+      toast.error(err.message || "Failed to update position.");
     },
   });
 
@@ -1000,10 +1037,9 @@ export function FingerprintsSection() {
                     <TableHead>Fingerprint ID</TableHead>
                     <TableHead>Name</TableHead>
                     <TableHead>Roll Number</TableHead>
-                    <TableHead>Device</TableHead>
                     <TableHead>Access Status</TableHead>
+                    <TableHead>Position</TableHead>
                     <TableHead>Registration Date</TableHead>
-                    <TableHead>Registration Status</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -1011,6 +1047,16 @@ export function FingerprintsSection() {
                   {fingerprints.map((fp) => {
                     const isDeleting = fp.enrollment_status === "deleting";
                     const isActive = fp.status === "execom" || fp.status === "admin";
+                    const roleDisplay =
+                      fp.status === "execom"
+                        ? "Execom"
+                        : fp.status === "admin"
+                          ? "Admin"
+                          : fp.status === "inactive"
+                            ? "Inactive"
+                            : "Revoked";
+                    const normalizedPosition = fp.position ? fp.position.trim().toUpperCase() : "";
+                    const isEditingPosition = editingPositionId === fp.id;
                     const pendingRecoveryDelete = commands.some(
                       (c) =>
                         c.command_type === "DELETE_FINGERPRINT" &&
@@ -1028,46 +1074,111 @@ export function FingerprintsSection() {
                         <TableCell className="font-mono text-xs font-medium">
                           {fp.roll_number || `ROLLNO${fp.fingerprint_id}`}
                         </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {fp.device_id}
-                        </TableCell>
                         <TableCell>
                           <Badge
                             variant="outline"
                             className={
                               isActive
-                                ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30 capitalize"
-                                : "bg-muted text-muted-foreground capitalize"
+                                ? "bg-emerald-500/15 text-emerald-500 border-emerald-500/30"
+                                : "bg-muted text-muted-foreground"
                             }
                           >
-                            {isActive ? `Active (${fp.status})` : fp.status}
+                            {roleDisplay}
                           </Badge>
                         </TableCell>
-                        <TableCell className="text-muted-foreground text-xs">
-                          {format(new Date(fp.created_at), "PPp")}
-                        </TableCell>
                         <TableCell>
-                          {fp.enrollment_status === "completed" && (
-                            <Badge
-                              variant="default"
-                              className="bg-emerald-500/15 text-emerald-500 border-emerald-500/30 hover:bg-emerald-500/20"
-                            >
-                              <CheckCircle2 className="size-3 mr-1" />
-                              Completed
-                            </Badge>
+                          {isEditingPosition && isAdmin ? (
+                            <div className="flex items-center gap-1.5 min-w-[180px]">
+                              <Input
+                                value={inlinePositionValue}
+                                onChange={(e) =>
+                                  setInlinePositionValue(e.target.value.toUpperCase())
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    updatePositionMutation.mutate({
+                                      id: fp.id,
+                                      position: inlinePositionValue.trim().toUpperCase(),
+                                    });
+                                  } else if (e.key === "Escape") {
+                                    setEditingPositionId(null);
+                                    setInlinePositionValue("");
+                                  }
+                                }}
+                                style={{ textTransform: "uppercase" }}
+                                placeholder="E.G. CHAIRMAN"
+                                maxLength={64}
+                                className="h-7 text-xs uppercase font-medium"
+                                autoFocus
+                              />
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-emerald-500 hover:bg-emerald-500/10"
+                                disabled={updatePositionMutation.isPending}
+                                onClick={() =>
+                                  updatePositionMutation.mutate({
+                                    id: fp.id,
+                                    position: inlinePositionValue.trim().toUpperCase(),
+                                  })
+                                }
+                                title="Save Position"
+                              >
+                                {updatePositionMutation.isPending ? (
+                                  <Loader2 className="size-3.5 animate-spin" />
+                                ) : (
+                                  <Check className="size-3.5" />
+                                )}
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon"
+                                className="h-7 w-7 text-muted-foreground"
+                                disabled={updatePositionMutation.isPending}
+                                onClick={() => {
+                                  setEditingPositionId(null);
+                                  setInlinePositionValue("");
+                                }}
+                                title="Cancel"
+                              >
+                                <X className="size-3.5" />
+                              </Button>
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={
+                                  normalizedPosition
+                                    ? "text-xs font-semibold uppercase tracking-wide"
+                                    : "text-xs text-muted-foreground"
+                                }
+                              >
+                                {normalizedPosition || "—"}
+                              </span>
+                              {isAdmin && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                                  disabled={isDeleting}
+                                  onClick={() => {
+                                    setEditingPositionId(fp.id);
+                                    setInlinePositionValue(normalizedPosition);
+                                  }}
+                                  title="Edit Position"
+                                >
+                                  <Pencil className="size-3" />
+                                </Button>
+                              )}
+                            </div>
                           )}
-                          {fp.enrollment_status === "deleting" && (
-                            <Badge variant="secondary">
-                              <Loader2 className="size-3 mr-1 animate-spin" />
-                              Deleting...
-                            </Badge>
-                          )}
-                          {fp.enrollment_status === "pending" && (
-                            <Badge variant="secondary">Pending</Badge>
-                          )}
-                          {fp.enrollment_status === "failed" && (
-                            <Badge variant="destructive">Failed</Badge>
-                          )}
+                        </TableCell>
+                        <TableCell className="text-muted-foreground text-xs whitespace-nowrap">
+                          {format(new Date(fp.created_at), "PPp")}
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-2">
@@ -1092,6 +1203,9 @@ export function FingerprintsSection() {
                                 setRenameTarget(fp);
                                 setRenameValue(fp.name);
                                 setRollNumberValue(fp.roll_number || `ROLLNO${fp.fingerprint_id}`);
+                                setPositionValue(
+                                  fp.position ? fp.position.trim().toUpperCase() : "",
+                                );
                                 setEditError(null);
                               }}
                             >
@@ -1180,6 +1294,7 @@ export function FingerprintsSection() {
             setRenameTarget(null);
             setRenameValue("");
             setRollNumberValue("");
+            setPositionValue("");
             setEditError(null);
           }
         }}
@@ -1188,7 +1303,8 @@ export function FingerprintsSection() {
           <DialogHeader>
             <DialogTitle>Edit Fingerprint #{renameTarget?.fingerprint_id}</DialogTitle>
             <DialogDescription>
-              Update the member name and roll number assigned to this fingerprint template.
+              Update the member name, roll number, and position assigned to this fingerprint
+              template.
             </DialogDescription>
           </DialogHeader>
           <form
@@ -1197,6 +1313,7 @@ export function FingerprintsSection() {
               if (!renameTarget) return;
               const trimmedName = renameValue.trim();
               const trimmedRoll = rollNumberValue.trim();
+              const normalizedPosition = positionValue.trim().toUpperCase();
               if (!trimmedName) {
                 setEditError("Fingerprint name cannot be empty.");
                 return;
@@ -1222,6 +1339,7 @@ export function FingerprintsSection() {
                 id: renameTarget.id,
                 name: trimmedName,
                 roll_number: trimmedRoll,
+                position: normalizedPosition,
               });
             }}
             className="space-y-4"
@@ -1257,6 +1375,23 @@ export function FingerprintsSection() {
                 maxLength={64}
               />
             </div>
+            <div className="space-y-1.5">
+              <label htmlFor="fp-edit-position" className="text-sm font-medium">
+                Position
+              </label>
+              <Input
+                id="fp-edit-position"
+                value={positionValue}
+                onChange={(e) => {
+                  setPositionValue(e.target.value.toUpperCase());
+                  if (editError) setEditError(null);
+                }}
+                style={{ textTransform: "uppercase" }}
+                className="uppercase"
+                placeholder="e.g., CHAIRMAN, VICE CHAIRMAN, SECRETARY"
+                maxLength={64}
+              />
+            </div>
             {editError && (
               <p className="text-xs text-destructive flex items-center gap-1.5">
                 <AlertCircle className="size-3.5 shrink-0" />
@@ -1271,6 +1406,7 @@ export function FingerprintsSection() {
                   setRenameTarget(null);
                   setRenameValue("");
                   setRollNumberValue("");
+                  setPositionValue("");
                   setEditError(null);
                 }}
               >
