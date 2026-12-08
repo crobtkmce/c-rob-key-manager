@@ -223,33 +223,29 @@ serve(async (req) => {
         );
       }
 
-      // Preserve historical bookings & handover records
-      const { count: bookingCount } = await supabaseAdmin
+      // Snapshot member details onto existing bookings before deleting auth user (user_id -> NULL)
+      const { data: fpRow } = await supabaseAdmin
+        .from("fingerprints")
+        .select("roll_number")
+        .eq("user_id", targetUserId)
+        .order("created_at", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+
+      const { data: userBookings } = await supabaseAdmin
         .from("bookings")
-        .select("*", { count: "exact", head: true })
+        .select("id, member_name, member_email, member_roll_number")
         .eq("user_id", targetUserId);
 
-      if ((bookingCount ?? 0) > 0) {
-        return jsonResponse(
-          {
-            error: `Deletion blocked: ${targetProfile.full_name || targetProfile.email} has ${bookingCount} historical booking(s) required for auditing.`,
-          },
-          409,
-        );
-      }
-
-      const { count: handoverCount } = await supabaseAdmin
-        .from("key_handover_history")
-        .select("*", { count: "exact", head: true })
-        .or(`previous_holder_id.eq.${targetUserId},new_holder_id.eq.${targetUserId}`);
-
-      if ((handoverCount ?? 0) > 0) {
-        return jsonResponse(
-          {
-            error: `Deletion blocked: ${targetProfile.full_name || targetProfile.email} has ${handoverCount} handover audit record(s) required for auditing.`,
-          },
-          409,
-        );
+      for (const b of userBookings ?? []) {
+        await supabaseAdmin
+          .from("bookings")
+          .update({
+            member_name: b.member_name || targetProfile.full_name || targetProfile.email,
+            member_email: b.member_email || targetProfile.email,
+            member_roll_number: b.member_roll_number || fpRow?.roll_number || null,
+          })
+          .eq("id", b.id);
       }
 
       await supabaseAdmin.from("audit_logs").insert({

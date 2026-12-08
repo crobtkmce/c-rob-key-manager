@@ -87,7 +87,7 @@ serve(async (req) => {
       });
     }
 
-    const recipientEmail = booking.profiles?.email;
+    const recipientEmail = booking.profiles?.email || booking.member_email || null;
     if (!recipientEmail) {
       return new Response(JSON.stringify({ error: "No recipient email found for this booking" }), {
         status: 400,
@@ -132,7 +132,7 @@ serve(async (req) => {
     let emailSent = false;
     let smtpError = null;
     
-    if (gmailUser && gmailAppPassword) {
+    if (gmailUser && gmailAppPassword && recipientEmail) {
       console.log(`Sending email to ${recipientEmail} with subject: ${subject}`);
       try {
         const transporter = nodemailer.createTransport({
@@ -164,7 +164,7 @@ serve(async (req) => {
     }
 
     // Insert idempotency notification
-    await supabaseAdmin.from("notifications").insert({
+    if (booking.user_id) await supabaseAdmin.from("notifications").insert({
       user_id: booking.user_id,
       booking_id: booking.id,
       type: "system",

@@ -456,9 +456,8 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
                 Warning: This action cannot be undone.
               </p>
               <p className="mt-1 text-[11px] text-muted-foreground">
-                If this user has genuine booking history, the database will safely block the
-                deletion to preserve historical records. Test bookings attached to synthetic
-                accounts should be cleaned up via SQL migration.
+                All existing booking requests, handover records, and activity logs for this user
+                will be preserved for auditing.
               </p>
             </DialogDescription>
           </DialogHeader>

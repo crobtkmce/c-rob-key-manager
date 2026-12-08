@@ -380,6 +380,8 @@ export function LogsSection() {
                   const displayName =
                     applicant?.full_name ||
                     applicant?.email ||
+                    b?.member_name ||
+                    b?.member_email ||
                     actor?.full_name ||
                     actor?.email ||
                     "System";

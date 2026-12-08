@@ -139,7 +139,7 @@ export function DailyBookingsSection() {
                     </TableCell>
                     <TableCell>
                       <div className="font-medium text-sm">
-                        {b.profiles?.full_name || "Unknown User"}
+                        {b.profiles?.full_name || b.member_name || "Deleted Member"}
                       </div>
                       {b.team_size > 1 && (
                         <div className="text-xs text-muted-foreground">

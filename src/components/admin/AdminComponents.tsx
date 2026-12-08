@@ -868,7 +868,9 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
       const matchesSearch =
         b.id.toLowerCase().includes(search.toLowerCase()) ||
         b.profiles?.full_name?.toLowerCase().includes(search.toLowerCase()) ||
-        b.profiles?.email?.toLowerCase().includes(search.toLowerCase());
+        b.profiles?.email?.toLowerCase().includes(search.toLowerCase()) ||
+        b.member_name?.toLowerCase().includes(search.toLowerCase()) ||
+        b.member_email?.toLowerCase().includes(search.toLowerCase());
 
       const matchesStatus =
         statusFilter === "All" ||
@@ -983,12 +985,22 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
                         </div>
                       </TableCell>
                       <TableCell>
-                        <div className="text-sm font-medium">
-                          {b.profiles?.full_name || "Unknown"}
+                        <div className="text-sm font-medium flex flex-wrap items-center gap-1.5">
+                          <span>{b.profiles?.full_name || b.member_name || "Deleted Member"}</span>
+                          {!b.user_id && (
+                            <span className="text-[10px] font-medium text-muted-foreground bg-muted px-1.5 py-0.5 rounded border border-border/50">
+                              Deleted Account
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-muted-foreground">
-                          {b.profiles?.email || b.user_id?.split("-")[0]}
+                          {b.profiles?.email || b.member_email || "Account deleted"}
                         </div>
+                        {b.member_roll_number && (
+                          <div className="text-[10px] font-mono text-muted-foreground/80 mt-0.5">
+                            Roll: {b.member_roll_number}
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell>
                         <div className="capitalize font-medium text-sm">
