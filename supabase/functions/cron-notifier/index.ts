@@ -196,8 +196,17 @@ ${purposeText}
     }
 
     // =============================================================
-    // SESSION NOTIFICATIONS (REMINDERS / ESCALATIONS)
+    // CONSECUTIVE SESSION TRANSITIONS & NOTIFICATIONS
     // =============================================================
+    // 0. Seamlessly transition any active key_sessions where the original booking
+    //    ended and the current_holder has an immediately consecutive confirmed booking.
+    const { data: transitionRes, error: transitionErr } = await supabaseAdmin.rpc(
+      "process_consecutive_session_transitions",
+    );
+    if (transitionErr) {
+      console.error("process_consecutive_session_transitions error:", transitionErr);
+    }
+
     // 1. Fetch active sessions (where status is 'active') with current_holder profile
     const { data: activeSessions, error: sessionErr } = await supabaseAdmin
       .from("key_sessions")
@@ -217,6 +226,25 @@ ${purposeText}
 
         const startTime = new Date(booking.start_time);
         const endTime = new Date(startTime.getTime() + booking.duration_hours * 3600000);
+
+        // Check if current holder has an immediately consecutive confirmed booking starting at endTime (±1 min)
+        const windowStart = new Date(endTime.getTime() - 60000).toISOString();
+        const windowEnd = new Date(endTime.getTime() + 60000).toISOString();
+        const { data: consecutiveNext } = await supabaseAdmin
+          .from("bookings")
+          .select("id")
+          .eq("user_id", session.current_holder)
+          .neq("id", booking.id)
+          .eq("status", "confirmed")
+          .gte("start_time", windowStart)
+          .lte("start_time", windowEnd)
+          .limit(1)
+          .maybeSingle();
+
+        if (consecutiveNext) {
+          // Holder continues seamlessly into their consecutive booking; do not warn or escalate
+          continue;
+        }
 
         const timeRemainingMs = endTime.getTime() - now.getTime();
         const minutesRemaining = timeRemainingMs / 60000;

@@ -44,6 +44,15 @@ async function extractFnError(error: any, fallback: string): Promise<string> {
   return msg;
 }
 
+function formatValidPhone(phone: unknown): string {
+  if (typeof phone !== "string") return "—";
+  const trimmed = phone.trim();
+  if (!trimmed || trimmed.includes("@")) return "—";
+  const digits = trimmed.replace(/\D/g, "");
+  if (digits.length < 7) return "—";
+  return trimmed;
+}
+
 export function UsersSection({ filterRole, title }: { filterRole?: string; title?: string } = {}) {
   const { user, role } = useAuth();
   const queryClient = useQueryClient();
@@ -218,7 +227,8 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>User</TableHead>
+                  <TableHead>Name</TableHead>
+                  <TableHead>Email</TableHead>
                   <TableHead>Contact</TableHead>
                   <TableHead>Joined</TableHead>
                   <TableHead>Role</TableHead>
@@ -228,13 +238,13 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
               <TableBody>
                 {isLoading ? (
                   <TableRow className="animate-pulse">
-                    <TableCell colSpan={5} className="text-center h-24">
+                    <TableCell colSpan={6} className="text-center h-24">
                       Loading {targetRoleLabel.toLowerCase()}s...
                     </TableCell>
                   </TableRow>
                 ) : filteredUsers.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={5} className="text-center h-24 text-muted-foreground">
+                    <TableCell colSpan={6} className="text-center h-24 text-muted-foreground">
                       No {targetRoleLabel.toLowerCase()}s found
                     </TableCell>
                   </TableRow>
@@ -245,15 +255,18 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
                     return (
                       <TableRow key={u.id}>
                         <TableCell>
-                          <div className="font-medium">{u.full_name || "Unnamed User"}</div>
-                          <div className="text-xs text-muted-foreground font-mono mt-0.5">
-                            {u.id.split("-")[0]}...
+                          <div className="font-medium">
+                            {typeof u.full_name === "string" && u.full_name.trim()
+                              ? u.full_name.trim()
+                              : "Unnamed User"}
                           </div>
                         </TableCell>
                         <TableCell>
                           <div className="text-sm">{u.email || "�"}</div>
-                          <div className="text-xs text-muted-foreground mt-0.5">
-                            {u.phone || "No phone"}
+                        </TableCell>
+                        <TableCell>
+                          <div className="text-sm text-muted-foreground">
+                            {formatValidPhone(u.phone)}
                           </div>
                         </TableCell>
                         <TableCell className="text-sm text-muted-foreground">

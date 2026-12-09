@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { addHours, format } from "date-fns";
 import {
   ArrowRightLeft,
@@ -6,10 +6,8 @@ import {
   History,
   RefreshCw,
   Search,
-  ShieldCheck,
-  User,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,8 +53,8 @@ type HandoverRecord = {
   key_sessions?: {
     id: string;
     status: string;
+    started_at: string;
     current_holder: string;
-    holder?: { full_name: string | null; email: string | null; role: string } | null;
     bookings?: { start_time: string; duration_hours: number } | null;
   } | null;
 };
@@ -74,25 +72,54 @@ type AuditHistoryRecord = {
   new_profile?: { full_name: string | null; role: string } | null;
 };
 
-function normalizeStatus(status: string) {
+function displayStatus(status: string): "Successful" | "Pending" | "Expired" | "Failed" {
   const s = (status || "").toUpperCase();
-  if (s === "PENDING_ACCEPTANCE") return "PENDING";
-  return s;
+  if (s === "SUCCESSFUL" || s === "COMPLETED") return "Successful";
+  if (s === "PENDING" || s === "PENDING_ACCEPTANCE") return "Pending";
+  if (s === "EXPIRED") return "Expired";
+  return "Failed";
 }
 
 function statusBadgeVariant(status: string): "default" | "secondary" | "destructive" | "outline" {
-  const s = normalizeStatus(status);
-  if (s === "COMPLETED") return "default";
-  if (s === "PENDING") return "secondary";
-  if (s === "EXPIRED" || s === "REJECTED" || s === "CANCELLED") return "destructive";
+  const label = displayStatus(status);
+  if (label === "Successful") return "default";
+  if (label === "Pending") return "secondary";
+  if (label === "Expired" || label === "Failed") return "destructive";
   return "outline";
 }
 
 export function HandoverHistorySection() {
+  const queryClient = useQueryClient();
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [dateFilter, setDateFilter] = useState("");
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!supabase) return;
+    const channel = supabase
+      .channel("admin-handover-history-live")
+      .on("postgres_changes", { event: "*", schema: "public", table: "handovers" }, () => {
+        queryClient.invalidateQueries({ queryKey: ["admin_key_handovers"] });
+      })
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public", table: "key_handover_history" },
+        () => {
+          queryClient.invalidateQueries({ queryKey: ["admin_key_handovers"] });
+          if (selectedSessionId) {
+            queryClient.invalidateQueries({
+              queryKey: ["admin_session_handover_history", selectedSessionId],
+            });
+          }
+        },
+      )
+      .subscribe();
+
+    return () => {
+      supabase?.removeChannel(channel);
+    };
+  }, [queryClient, selectedSessionId]);
 
   const {
     data: handovers = [],
@@ -111,8 +138,7 @@ export function HandoverHistorySection() {
           from_profile:profiles!from_user_id(full_name, email, role),
           to_profile:profiles!to_user_id(full_name, email, role),
           key_sessions(
-            id, status, current_holder,
-            holder:profiles!current_holder(full_name, email, role),
+            id, status, started_at, current_holder,
             bookings(start_time, duration_hours)
           )
         `,
@@ -150,26 +176,25 @@ export function HandoverHistorySection() {
   const filteredHandovers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return handovers.filter((h) => {
-      const normStatus = normalizeStatus(h.status);
-      if (statusFilter !== "ALL" && normStatus !== statusFilter) {
+      const label = displayStatus(h.status);
+      if (statusFilter !== "ALL" && label !== statusFilter) {
         return false;
       }
 
       if (dateFilter) {
-        const initiatedDate = format(new Date(h.created_at), "yyyy-MM-dd");
-        if (initiatedDate !== dateFilter) return false;
+        const refDate = format(new Date(h.completed_at || h.created_at), "yyyy-MM-dd");
+        if (refDate !== dateFilter) return false;
       }
 
       if (q) {
         const fields = [
+          h.id,
           h.from_profile?.full_name,
           h.from_profile?.email,
           h.from_email,
           h.to_profile?.full_name,
           h.to_profile?.email,
           h.to_email,
-          h.key_sessions?.holder?.full_name,
-          h.key_sessions?.holder?.email,
           h.session_id,
         ]
           .filter(Boolean)
@@ -190,11 +215,10 @@ export function HandoverHistorySection() {
         <div>
           <h1 className="text-2xl font-bold font-display tracking-tight flex items-center gap-2">
             <ArrowRightLeft className="size-6 text-primary" />
-            Key Handover History
+            Handover History
           </h1>
           <p className="text-sm text-muted-foreground mt-1">
-            Read-only audit log of user-to-user key handovers. Handovers complete automatically upon
-            recipient OTP verification.
+            Read-only real-time audit log of all key session handovers.
           </p>
         </div>
 
@@ -211,7 +235,7 @@ export function HandoverHistorySection() {
             <div className="relative md:col-span-2">
               <Search className="size-4 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
               <Input
-                placeholder="Search by user name, email, or session ID..."
+                placeholder="Search by sender name, receiver name, or email..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="pl-9"
@@ -224,11 +248,10 @@ export function HandoverHistorySection() {
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="ALL">All Statuses</SelectItem>
-                <SelectItem value="PENDING">PENDING</SelectItem>
-                <SelectItem value="COMPLETED">COMPLETED</SelectItem>
-                <SelectItem value="EXPIRED">EXPIRED</SelectItem>
-                <SelectItem value="REJECTED">REJECTED</SelectItem>
-                <SelectItem value="CANCELLED">CANCELLED</SelectItem>
+                <SelectItem value="Successful">Successful</SelectItem>
+                <SelectItem value="Pending">Pending</SelectItem>
+                <SelectItem value="Expired">Expired</SelectItem>
+                <SelectItem value="Failed">Failed</SelectItem>
               </SelectContent>
             </Select>
 
@@ -255,7 +278,7 @@ export function HandoverHistorySection() {
       {/* Handover Table */}
       <Card className="panel">
         <CardHeader className="pb-3">
-          <CardTitle className="text-base">Handover Requests &amp; Transfers</CardTitle>
+          <CardTitle className="text-base">All Handover Records</CardTitle>
           <CardDescription>
             Showing {filteredHandovers.length} of {handovers.length} handover record(s)
           </CardDescription>
@@ -264,95 +287,100 @@ export function HandoverHistorySection() {
           {isLoading ? (
             <div className="py-10 text-center text-muted-foreground">Loading handover history...</div>
           ) : filteredHandovers.length === 0 ? (
-            <div className="py-10 text-center text-muted-foreground">
-              No key handover records match your filters.
+            <div className="py-12 text-center text-muted-foreground space-y-2">
+              <ArrowRightLeft className="size-8 mx-auto opacity-40" />
+              <div className="font-medium text-foreground">No handover records found</div>
+              <p className="text-xs">
+                {handovers.length === 0
+                  ? "Key handover transfers will appear here once members hand over an active key session."
+                  : "Try adjusting your search query, status, or date filter."}
+              </p>
             </div>
           ) : (
             <div className="overflow-x-auto">
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Previous Key Holder</TableHead>
-                    <TableHead>Target / Current Key Holder</TableHead>
-                    <TableHead>Initiated</TableHead>
-                    <TableHead>Completed</TableHead>
+                    <TableHead>Handover ID</TableHead>
+                    <TableHead>From</TableHead>
+                    <TableHead>From Email</TableHead>
+                    <TableHead>To</TableHead>
+                    <TableHead>To Email</TableHead>
                     <TableHead>Session ID</TableHead>
+                    <TableHead>Original Session Start</TableHead>
+                    <TableHead>Original Session End</TableHead>
+                    <TableHead>Handover Time</TableHead>
                     <TableHead>Status</TableHead>
-                    <TableHead>Authorized End Time</TableHead>
-                    <TableHead>EXE-COM Holder</TableHead>
-                    <TableHead className="text-right">History</TableHead>
+                    <TableHead className="text-right">Trail</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {filteredHandovers.map((h) => {
-                    const prevName = h.from_profile?.full_name || "Unknown";
-                    const prevEmail = h.from_profile?.email || h.from_email || "—";
+                    const fromName = h.from_profile?.full_name || "Unknown";
+                    const fromEmail = h.from_profile?.email || h.from_email || "—";
+                    const toName = h.to_profile?.full_name || "Unknown";
+                    const toEmail = h.to_profile?.email || h.to_email || "—";
 
-                    const currentSessionHolder = h.key_sessions?.holder;
-                    const displayHolder =
-                      normalizeStatus(h.status) === "COMPLETED" && currentSessionHolder
-                        ? currentSessionHolder
-                        : h.to_profile;
-                    const currName = displayHolder?.full_name || "Unknown";
-                    const currEmail = displayHolder?.email || h.to_email || "—";
-                    const isExecom = displayHolder?.role === "execom";
-
-                    const booking = h.key_sessions?.bookings;
-                    const authEndTime = booking
-                      ? addHours(new Date(booking.start_time), booking.duration_hours)
+                    const ks = Array.isArray(h.key_sessions)
+                      ? h.key_sessions[0]
+                      : h.key_sessions;
+                    const booking = ks?.bookings
+                      ? Array.isArray(ks.bookings)
+                        ? ks.bookings[0]
+                        : ks.bookings
                       : null;
+
+                    const origStart = booking?.start_time
+                      ? new Date(booking.start_time)
+                      : ks?.started_at
+                        ? new Date(ks.started_at)
+                        : null;
+                    const origEnd =
+                      booking?.start_time && booking?.duration_hours
+                        ? addHours(new Date(booking.start_time), booking.duration_hours)
+                        : null;
+
+                    const handoverTime = h.completed_at || h.created_at;
+                    const statusLabel = displayStatus(h.status);
 
                     return (
                       <TableRow key={h.id}>
                         <TableCell>
-                          <div className="font-medium text-sm">{prevName}</div>
-                          <div className="text-xs text-muted-foreground">{prevEmail}</div>
+                          <code className="text-xs bg-muted px-1.5 py-0.5 rounded" title={h.id}>
+                            {h.id.slice(0, 8)}…
+                          </code>
+                        </TableCell>
+                        <TableCell className="font-medium text-sm whitespace-nowrap">
+                          {fromName}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {fromEmail}
+                        </TableCell>
+                        <TableCell className="font-medium text-sm whitespace-nowrap">
+                          {toName}
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                          {toEmail}
                         </TableCell>
                         <TableCell>
-                          <div className="font-medium text-sm">{currName}</div>
-                          <div className="text-xs text-muted-foreground">{currEmail}</div>
-                        </TableCell>
-                        <TableCell className="text-xs whitespace-nowrap">
-                          {format(new Date(h.created_at), "d MMM yyyy, h:mm a")}
-                        </TableCell>
-                        <TableCell className="text-xs whitespace-nowrap">
-                          {h.completed_at
-                            ? format(new Date(h.completed_at), "d MMM yyyy, h:mm a")
-                            : "—"}
-                        </TableCell>
-                        <TableCell>
-                          <code className="text-xs bg-muted px-1.5 py-0.5 rounded">
+                          <code
+                            className="text-xs bg-muted px-1.5 py-0.5 rounded"
+                            title={h.session_id}
+                          >
                             {h.session_id.slice(0, 8)}…
                           </code>
                         </TableCell>
-                        <TableCell>
-                          <Badge variant={statusBadgeVariant(h.status)}>
-                            {normalizeStatus(h.status)}
-                          </Badge>
+                        <TableCell className="text-xs whitespace-nowrap">
+                          {origStart ? format(origStart, "d MMM yyyy, h:mm a") : "—"}
                         </TableCell>
                         <TableCell className="text-xs whitespace-nowrap">
-                          {isExecom ? (
-                            <span className="text-muted-foreground italic">
-                              No auto-expiry (EXE-COM)
-                            </span>
-                          ) : authEndTime ? (
-                            format(authEndTime, "d MMM yyyy, h:mm a")
-                          ) : (
-                            "—"
-                          )}
+                          {origEnd ? format(origEnd, "d MMM yyyy, h:mm a") : "—"}
+                        </TableCell>
+                        <TableCell className="text-xs whitespace-nowrap">
+                          {format(new Date(handoverTime), "d MMM yyyy, h:mm a")}
                         </TableCell>
                         <TableCell>
-                          {isExecom ? (
-                            <Badge variant="outline" className="border-primary/40 text-primary gap-1">
-                              <ShieldCheck className="size-3" />
-                              EXE-COM
-                            </Badge>
-                          ) : (
-                            <Badge variant="outline" className="text-muted-foreground gap-1">
-                              <User className="size-3" />
-                              Member
-                            </Badge>
-                          )}
+                          <Badge variant={statusBadgeVariant(h.status)}>{statusLabel}</Badge>
                         </TableCell>
                         <TableCell className="text-right">
                           <Button
@@ -361,7 +389,7 @@ export function HandoverHistorySection() {
                             onClick={() => setSelectedSessionId(h.session_id)}
                           >
                             <History className="size-4 mr-1" />
-                            Session
+                            View
                           </Button>
                         </TableCell>
                       </TableRow>

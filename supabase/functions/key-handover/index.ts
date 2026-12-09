@@ -44,7 +44,8 @@ function generateSecureOtp(): string {
 }
 
 function isValidTkmceEmail(email: string): boolean {
-  return /^[^\s@]+@tkmce\.ac\.in$/i.test(email.trim());
+  const trimmed = email.trim();
+  return /^[a-zA-Z0-9._%+-]+@tkmce\.ac\.in$/i.test(trimmed);
 }
 
 serve(async (req) => {
@@ -99,26 +100,96 @@ serve(async (req) => {
       Deno.env.get("VITE_PUBLIC_SITE_URL") ||
       "https://crob-key-manager.vercel.app";
 
+    async function sendHandoverOtpEmail(params: {
+      toEmail: string;
+      toName: string;
+      fromName: string;
+      otpCode: string;
+      handoverId: string;
+      expiresAtDate: Date;
+    }) {
+      if (!transporter) {
+        console.warn("GMAIL_USER / GMAIL_APP_PASSWORD not configured; handover email skipped.");
+        return false;
+      }
+      const verifyUrl = `${siteUrl}/handover-verify?id=${params.handoverId}`;
+      const formattedExpiry = params.expiresAtDate.toLocaleTimeString("en-US", {
+        timeZone: "Asia/Kolkata",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZoneName: "short",
+      });
+      try {
+        await transporter.sendMail({
+          from: `"C-ROB Smart Key Locker" <${gmailUser}>`,
+          to: params.toEmail,
+          subject: "Key Handover Request – C-ROB Smart Key Locker",
+          text: `Hello ${params.toName},\n\n${params.fromName} wants to transfer the active key-holding session to you.\n\nYour 6-digit Handover OTP: ${params.otpCode}\n\nYou can enter this OTP in the handover modal or verify via:\n${verifyUrl}\n\nThis OTP is valid for 5 minutes (until ${formattedExpiry}).\n\nIf you did not expect this request, you can ignore this email.\n\nC-ROB Smart Key Locker`,
+          html: `
+            <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #111827;">
+              <h2 style="color: #0f172a;">Key Handover Request – C-ROB Smart Key Locker</h2>
+              <p>Hello ${params.toName},</p>
+              <p><strong>${params.fromName}</strong> wants to transfer the active key-holding session to you.</p>
+              <div style="background: #f3f4f6; border-radius: 8px; padding: 16px; margin: 20px 0; text-align: center;">
+                <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #6b7280;">Your Handover OTP</div>
+                <div style="font-size: 32px; font-weight: 700; letter-spacing: 0.2em; color: #111827; margin-top: 6px;">${params.otpCode}</div>
+              </div>
+              <p style="font-size: 13px; color: #4b5563;">This OTP expires in <strong>5 minutes</strong> (at <strong>${formattedExpiry}</strong>).</p>
+              <p style="margin: 20px 0;">
+                <a href="${verifyUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 6px; font-weight: 600;">
+                  Verify Handover Request
+                </a>
+              </p>
+              <p style="font-size: 13px; color: #4b5563;">If you did not expect this request, you can ignore this email.</p>
+              <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 20px 0;" />
+              <p style="font-size: 12px; color: #6b7280;">C-ROB Smart Key Locker</p>
+            </div>
+          `,
+        });
+        return true;
+      } catch (emailErr) {
+        console.error("Handover OTP email failed:", emailErr);
+        return false;
+      }
+    }
+
     // =========================================================================
     // ACTION: initiate
     // =========================================================================
     if (action === "initiate") {
       if (!target_email || !session_id) {
-        return jsonResponse({ error: "Missing required fields" }, 400);
+        return jsonResponse({ error: "Missing required fields." }, 400);
       }
 
-      const normalizedEmail = String(target_email).toLowerCase().trim();
+      const normalizedEmail = String(target_email).trim().toLowerCase();
       if (!isValidTkmceEmail(normalizedEmail)) {
         return jsonResponse(
-          { error: "Please enter a valid @tkmce.ac.in email address." },
+          { error: "Only valid @tkmce.ac.in email addresses are allowed." },
           400,
+        );
+      }
+
+      // Server-side rate limiting: max 5 handover initiations per 15 minutes per user
+      const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+      const { count: recentCount } = await supabaseAdmin
+        .from("handovers")
+        .select("id", { count: "exact", head: true })
+        .eq("from_user_id", user.id)
+        .gte("created_at", fifteenMinsAgo);
+
+      if ((recentCount ?? 0) >= 5) {
+        return jsonResponse(
+          { error: "Too many handover OTP requests. Please wait a few minutes and try again." },
+          429,
         );
       }
 
       // 1. Verify active key-holding session & ownership
       const { data: session, error: sessErr } = await supabaseAdmin
         .from("key_sessions")
-        .select("id, booking_id, current_holder, status, bookings(start_time, duration_hours, status)")
+        .select(
+          "id, booking_id, current_holder, status, bookings(user_id, start_time, duration_hours, status)",
+        )
         .eq("id", session_id)
         .eq("status", "active")
         .single();
@@ -128,23 +199,25 @@ serve(async (req) => {
       }
 
       if (session.current_holder !== user.id) {
-        return jsonResponse({ error: "Only the current key holder can initiate a handover." }, 403);
+        return jsonResponse(
+          { error: "Only the current physical key holder can initiate a handover." },
+          403,
+        );
       }
 
       const booking = Array.isArray(session.bookings) ? session.bookings[0] : session.bookings;
-      if (session.booking_id && (!booking || booking.status !== "confirmed")) {
+      if (session.booking_id && booking && booking.status !== "confirmed") {
         return jsonResponse({ error: "Associated booking is not confirmed." }, 400);
       }
 
-      // Fetch current holder's profile
       const { data: fromProfile } = await supabaseAdmin
         .from("profiles")
         .select("id, email, full_name, role")
         .eq("id", user.id)
         .single();
 
-      // Ordinary users cannot initiate handover after their authorized booking period has ended
       if (
+        session.booking_id &&
         booking &&
         (!fromProfile || !["execom", "admin"].includes(fromProfile.role))
       ) {
@@ -155,7 +228,7 @@ serve(async (req) => {
         }
       }
 
-      // 2. Validate recipient is a registered user and not self
+      // 2. Validate receiver is a registered user and not self
       const { data: targetProfile, error: targetErr } = await supabaseAdmin
         .from("profiles")
         .select("id, email, full_name, role")
@@ -164,7 +237,7 @@ serve(async (req) => {
 
       if (targetErr || !targetProfile) {
         return jsonResponse(
-          { error: "Recipient must be a registered C-ROB user with a @tkmce.ac.in account." },
+          { error: "Receiver must be a registered C-ROB user with a @tkmce.ac.in account." },
           404,
         );
       }
@@ -184,7 +257,6 @@ serve(async (req) => {
         .in("status", ["PENDING", "pending_acceptance"])
         .lt("expires_at", new Date().toISOString());
 
-      // Check for an existing active pending handover
       const { data: existingPending } = await supabaseAdmin
         .from("handovers")
         .select("id")
@@ -199,11 +271,11 @@ serve(async (req) => {
         );
       }
 
-      // 4. Generate secure random OTP and hash it
+      // 4. Generate cryptographically secure 6-digit OTP & hash it (5-minute expiry)
       const generatedOtp = generateSecureOtp();
       const otpHash = await computeHmacSha256(otpHmacSecret, generatedOtp);
-      const expiresAtDate = new Date(Date.now() + 10 * 60 * 1000);
-      const expiresAtIso = expiresAtDate.toISOString();
+      const nowDate = new Date();
+      const expiresAtDate = new Date(nowDate.getTime() + 5 * 60 * 1000);
 
       const fromEmail = fromProfile?.email || user.email || "";
       const toEmail = targetProfile.email || normalizedEmail;
@@ -214,18 +286,21 @@ serve(async (req) => {
         .from("handovers")
         .insert({
           session_id,
+          original_booking_owner_id: booking?.user_id ?? user.id,
           from_user_id: user.id,
           to_user_id: targetProfile.id,
           from_email: fromEmail,
           to_email: toEmail,
           otp_hash: otpHash,
           status: "PENDING",
-          expires_at: expiresAtIso,
+          expires_at: expiresAtDate.toISOString(),
           attempts: 0,
           max_attempts: 5,
+          resend_count: 0,
+          last_sent_at: nowDate.toISOString(),
         })
         .select(
-          "id, session_id, from_user_id, to_user_id, from_email, to_email, status, expires_at, created_at",
+          "id, session_id, from_user_id, to_user_id, from_email, to_email, status, expires_at, resend_count, last_sent_at, created_at",
         )
         .single();
 
@@ -242,87 +317,138 @@ serve(async (req) => {
         );
       }
 
-      const verifyUrl = `${siteUrl}/handover-verify?id=${insertData.id}`;
-      const formattedExpiry = expiresAtDate.toLocaleTimeString("en-US", {
-        timeZone: "Asia/Kolkata",
-        hour: "2-digit",
-        minute: "2-digit",
-        timeZoneName: "short",
+      // 6. Email OTP to receiver
+      const emailSent = await sendHandoverOtpEmail({
+        toEmail,
+        toName: targetProfile.full_name || "",
+        fromName,
+        otpCode: generatedOtp,
+        handoverId: insertData.id,
+        expiresAtDate,
       });
 
-      // 6. Send email with OTP and verification link
-      let emailSent = false;
-      if (transporter) {
-        try {
-          await transporter.sendMail({
-            from: `"C-ROB Smart Key Locker" <${gmailUser}>`,
-            to: toEmail,
-            subject: "Key Handover Request – C-ROB Smart Key Locker",
-            text: `Hello ${targetProfile.full_name || ""},\n\n${fromName} wants to transfer the key-holding session to you.\n\nTo accept this handover:\n\nOTP: ${generatedOtp}\n\nVerify your handover using the following link:\n${verifyUrl}\n\nThis OTP is valid for 10 minutes (until ${formattedExpiry}).\n\nNote: After verifying the OTP, please physically collect the key from ${fromName}.\n\nIf you did not expect this request, you can ignore this email.\n\nC-ROB Smart Key Locker`,
-            html: `
-              <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #111827;">
-                <h2 style="color: #0f172a;">Key Handover Request – C-ROB Smart Key Locker</h2>
-                <p>Hello ${targetProfile.full_name || ""},</p>
-                <p><strong>${fromName}</strong> wants to transfer the active key-holding session to you.</p>
-                <div style="background: #f3f4f6; border-radius: 8px; padding: 16px; margin: 20px 0; text-align: center;">
-                  <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #6b7280;">Your Handover OTP</div>
-                  <div style="font-size: 32px; font-weight: 700; letter-spacing: 0.2em; color: #111827; margin-top: 6px;">${generatedOtp}</div>
-                </div>
-                <p>Verify your handover using the following link:</p>
-                <p style="margin: 20px 0;">
-                  <a href="${verifyUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 6px; font-weight: 600;">
-                    Verify Handover Request
-                  </a>
-                </p>
-                <p style="font-size: 13px; color: #4b5563;">Or copy this URL: <a href="${verifyUrl}">${verifyUrl}</a></p>
-                <p style="font-size: 13px; color: #4b5563;">This OTP is valid for a limited period (10 minutes, until <strong>${formattedExpiry}</strong>).</p>
-                <p style="font-size: 13px; color: #4b5563;">If you did not expect this request, you can ignore this email.</p>
-                <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 20px 0;" />
-                <p style="font-size: 12px; color: #6b7280;">C-ROB Smart Key Locker</p>
-              </div>
-            `,
-          });
-          emailSent = true;
-        } catch (emailErr) {
-          console.error("Handover initiation email failed:", emailErr);
-        }
-      } else {
-        console.warn("GMAIL_USER / GMAIL_APP_PASSWORD not configured; handover email skipped.");
-      }
-
       // 7. Audit log & in-app notification
-      if (fromProfile?.role === "admin") {
-        await supabaseAdmin.from("admin_activity_logs").insert({
-          admin_id: user.id,
-          admin_name: fromProfile.full_name,
-          admin_email: fromProfile.email,
-          admin_role: fromProfile.role,
-          action_category: "key",
-          action_type: "Key Handover Initiated",
-          target_user_id: targetProfile.id,
-          target_name: targetProfile.full_name,
-          target_email: toEmail,
-          target_record_id: session_id,
-          status: "success",
-          details: `${fromName} initiated a key handover to ${targetProfile.full_name || toEmail}`,
-        });
-      } else {
-        await supabaseAdmin.from("audit_logs").insert({
-          action: `Handover Requested: ${fromName} -> ${targetProfile.full_name || toEmail}`,
-          user_id: user.id,
-          booking_id: session.booking_id ?? null,
-        });
-      }
+      await supabaseAdmin.from("audit_logs").insert({
+        action: `Key Handover Requested: ${fromName} -> ${targetProfile.full_name || toEmail}`,
+        user_id: user.id,
+        booking_id: session.booking_id,
+      });
 
       await supabaseAdmin.from("notifications").insert({
         user_id: targetProfile.id,
         booking_id: session.booking_id,
         type: "system",
-        message: `${fromName} wants to hand over the C-ROB key to you. Check your email for the OTP to verify.`,
+        message: `${fromName} wants to hand over the C-ROB key to you. Check your email for the 6-digit OTP.`,
         is_read: false,
       });
 
       return jsonResponse({ success: true, data: insertData, email_sent: emailSent });
+    }
+
+    // =========================================================================
+    // ACTION: resend_otp (30s cooldown, invalidates old OTP, issues new 5-min OTP)
+    // =========================================================================
+    if (action === "resend_otp") {
+      if (!handover_id) {
+        return jsonResponse({ error: "Missing handover_id" }, 400);
+      }
+
+      const { data: handover, error: handErr } = await supabaseAdmin
+        .from("handovers")
+        .select(
+          "id, session_id, from_user_id, to_user_id, from_email, to_email, status, resend_count, last_sent_at, key_sessions(status, current_holder)",
+        )
+        .eq("id", handover_id)
+        .single();
+
+      if (handErr || !handover) {
+        return jsonResponse({ error: "Handover request not found." }, 404);
+      }
+
+      if (handover.from_user_id !== user.id) {
+        return jsonResponse({ error: "Only the current key holder can resend the OTP." }, 403);
+      }
+
+      if (!["PENDING", "pending_acceptance"].includes(handover.status)) {
+        return jsonResponse({ error: "Handover request is no longer pending." }, 400);
+      }
+
+      const ks = Array.isArray(handover.key_sessions)
+        ? handover.key_sessions[0]
+        : handover.key_sessions;
+      if (!ks || ks.status !== "active" || ks.current_holder !== user.id) {
+        return jsonResponse({ error: "You are no longer the active key holder." }, 400);
+      }
+
+      // Enforce 30-second cooldown (allow 2s network tolerance)
+      if (handover.last_sent_at) {
+        const elapsedMs = Date.now() - new Date(handover.last_sent_at).getTime();
+        if (elapsedMs < 28 * 1000) {
+          const waitSec = Math.ceil((30 * 1000 - elapsedMs) / 1000);
+          return jsonResponse(
+            { error: `Please wait ${waitSec} seconds before resending OTP.` },
+            429,
+          );
+        }
+      }
+
+      if ((handover.resend_count ?? 0) >= 3) {
+        return jsonResponse(
+          { error: "Maximum OTP resend limit reached for this request. Please cancel and start again." },
+          429,
+        );
+      }
+
+      const newOtp = generateSecureOtp();
+      const newOtpHash = await computeHmacSha256(otpHmacSecret, newOtp);
+      const nowDate = new Date();
+      const newExpiresAt = new Date(nowDate.getTime() + 5 * 60 * 1000);
+
+      const { data: updated, error: updErr } = await supabaseAdmin
+        .from("handovers")
+        .update({
+          otp_hash: newOtpHash,
+          expires_at: newExpiresAt.toISOString(),
+          attempts: 0,
+          resend_count: (handover.resend_count ?? 0) + 1,
+          last_sent_at: nowDate.toISOString(),
+          updated_at: nowDate.toISOString(),
+        })
+        .eq("id", handover_id)
+        .in("status", ["PENDING", "pending_acceptance"])
+        .select(
+          "id, session_id, from_user_id, to_user_id, from_email, to_email, status, expires_at, resend_count, last_sent_at",
+        )
+        .single();
+
+      if (updErr || !updated) {
+        return jsonResponse({ error: "Failed to regenerate OTP." }, 500);
+      }
+
+      const { data: fromProfile } = await supabaseAdmin
+        .from("profiles")
+        .select("full_name")
+        .eq("id", user.id)
+        .single();
+      const { data: toProfile } = await supabaseAdmin
+        .from("profiles")
+        .select("full_name, email")
+        .eq("id", handover.to_user_id)
+        .single();
+
+      const toEmail = handover.to_email || toProfile?.email || "";
+      const fromName = fromProfile?.full_name || handover.from_email || "Current Key Holder";
+
+      const emailSent = await sendHandoverOtpEmail({
+        toEmail,
+        toName: toProfile?.full_name || "",
+        fromName,
+        otpCode: newOtp,
+        handoverId: handover.id,
+        expiresAtDate: newExpiresAt,
+      });
+
+      return jsonResponse({ success: true, data: updated, email_sent: emailSent });
     }
 
     // =========================================================================
@@ -350,7 +476,6 @@ serve(async (req) => {
         return jsonResponse({ error: "Handover request not found.", code: "NOT_FOUND" }, 404);
       }
 
-      // Only the intended recipient (or sender, or staff) can view details
       const { data: callerProfile } = await supabaseAdmin
         .from("profiles")
         .select("role")
@@ -369,7 +494,6 @@ serve(async (req) => {
         );
       }
 
-      // If pending and past expires_at, mark EXPIRED
       if (
         ["PENDING", "pending_acceptance"].includes(handover.status) &&
         new Date() > new Date(handover.expires_at)
@@ -389,7 +513,7 @@ serve(async (req) => {
     }
 
     // =========================================================================
-    // ACTION: verify_otp (Recipient completes handover via OTP)
+    // ACTION: verify_otp (Completes handover atomically)
     // =========================================================================
     if (action === "verify_otp") {
       if (!handover_id || !otp) {
@@ -398,7 +522,10 @@ serve(async (req) => {
 
       const trimmedOtp = String(otp).trim();
       if (!/^\d{6}$/.test(trimmedOtp)) {
-        return jsonResponse({ error: "Please enter a valid 6-digit OTP.", code: "INVALID_FORMAT" }, 400);
+        return jsonResponse(
+          { error: "Please enter a valid 6-digit numeric OTP.", code: "INVALID_FORMAT" },
+          400,
+        );
       }
 
       const otpHmac = await computeHmacSha256(otpHmacSecret, trimmedOtp);
@@ -432,53 +559,17 @@ serve(async (req) => {
         );
       }
 
-      const { from_user_id, booking_id, session_id: completedSessionId } = rpcResult;
-
-      const { data: fromProfile } = await supabaseAdmin
-        .from("profiles")
-        .select("full_name, email")
-        .eq("id", from_user_id)
-        .single();
-      const { data: toProfile } = await supabaseAdmin
-        .from("profiles")
-        .select("full_name, email, role")
-        .eq("id", user.id)
-        .single();
-
-      const fromName = fromProfile?.full_name || fromProfile?.email || "Previous Holder";
-      const toName = toProfile?.full_name || toProfile?.email || "New Holder";
-
-      // Audit log (route Admin handovers to admin_activity_logs)
-      const { data: fromRoleProf } = await supabaseAdmin
-        .from("profiles")
-        .select("role")
-        .eq("id", from_user_id)
-        .maybeSingle();
-
-      if (fromRoleProf?.role === "admin") {
-        await supabaseAdmin.from("admin_activity_logs").insert({
-          admin_id: from_user_id,
-          admin_name: fromProfile?.full_name || null,
-          admin_email: fromProfile?.email || null,
-          admin_role: "admin",
-          action_category: "key",
-          action_type: "Key Handover Completed",
-          target_user_id: user.id,
-          target_name: toProfile?.full_name || null,
-          target_email: toProfile?.email || null,
-          target_record_id: completedSessionId,
-          previous_value: fromName,
-          new_value: toName,
-          status: "success",
-          details: `${fromName} handed over key session to ${toName}`,
-        });
-      } else {
-        await supabaseAdmin.from("audit_logs").insert({
-          action: `Handover Completed: ${fromName} -> ${toName}`,
-          user_id: user.id,
-          booking_id: booking_id ?? null,
-        });
-      }
+      const {
+        from_user_id,
+        to_user_id,
+        booking_id,
+        session_id: completedSessionId,
+        from_name,
+        to_name,
+        from_email,
+        to_email,
+        to_role,
+      } = rpcResult;
 
       // In-app notifications to both users
       await supabaseAdmin.from("notifications").insert([
@@ -486,14 +577,14 @@ serve(async (req) => {
           user_id: from_user_id,
           booking_id,
           type: "system",
-          message: `Key handover to ${toName} is complete. Please physically hand over the key to ${toName}.`,
+          message: `Key handover to ${to_name} is complete. Please physically hand over the key to ${to_name}.`,
           is_read: false,
         },
         {
-          user_id: user.id,
+          user_id: to_user_id,
           booking_id,
           type: "system",
-          message: `You are now the active key holder (transferred from ${fromName}). Please physically collect the key from ${fromName}.`,
+          message: `You are now the active key holder (transferred from ${from_name}). Please physically collect the key from ${from_name}.`,
           is_read: false,
         },
       ]);
@@ -516,14 +607,14 @@ serve(async (req) => {
 
         await Promise.all([
           sendSafe(
-            fromProfile?.email,
+            from_email,
             "Key Handover Completed – C-ROB Smart Key Locker",
-            `Hello ${fromName},\n\nYour key handover to ${toName} has been verified and completed.\n\nPlease physically hand over the C-ROB key to ${toName} if you have not already done so.\n\nC-ROB Smart Key Locker`,
+            `Hello ${from_name},\n\nYour key handover to ${to_name} has been verified and completed.\n\nPlease physically hand over the C-ROB key to ${to_name} if you have not already done so.\n\nC-ROB Smart Key Locker`,
           ),
           sendSafe(
-            toProfile?.email,
+            to_email,
             "Key Handover Confirmed – C-ROB Smart Key Locker",
-            `Hello ${toName},\n\nYou have successfully verified the handover OTP. Key-holding ownership has been transferred to you from ${fromName}.\n\nPlease physically collect the C-ROB key from ${fromName}.\n\nC-ROB Smart Key Locker`,
+            `Hello ${to_name},\n\nKey-holding ownership has been transferred to you from ${from_name}.\n\nPlease physically collect the C-ROB key from ${from_name}.\n\nC-ROB Smart Key Locker`,
           ),
         ]);
       }
@@ -533,16 +624,15 @@ serve(async (req) => {
         data: {
           session_id: completedSessionId,
           booking_id,
-          from_name: fromName,
-          to_name: toName,
-          to_role: toProfile?.role ?? "member",
-          is_execom: toProfile?.role === "execom",
+          from_name,
+          to_name,
+          is_execom: to_role === "execom",
         },
       });
     }
 
     // =========================================================================
-    // ACTION: reject (Recipient declines)
+    // ACTION: reject (Receiver declines)
     // =========================================================================
     if (action === "reject") {
       if (!handover_id) {
@@ -577,9 +667,9 @@ serve(async (req) => {
         : handover.key_sessions?.booking_id;
 
       await supabaseAdmin.from("audit_logs").insert({
-        action: `Handover Rejected: ${handover.to_profile?.full_name || "Recipient"} declined request from ${handover.from_profile?.full_name || "sender"}`,
+        action: `Key Handover Rejected: ${handover.to_profile?.full_name || "Recipient"} declined request from ${handover.from_profile?.full_name || "sender"}`,
         user_id: user.id,
-        booking_id: bookingId ?? null,
+        booking_id: bookingId,
       });
 
       if (transporter && handover.from_profile?.email) {

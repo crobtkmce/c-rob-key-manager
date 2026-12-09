@@ -10,6 +10,7 @@ import {
   FileText,
   ShieldAlert,
   LogOut,
+  ArrowRightLeft,
 } from "lucide-react";
 import { useState } from "react";
 
@@ -28,6 +29,8 @@ import {
   LockerStatusSection,
   KeyStatusSection,
 } from "@/components/admin/AdminComponents";
+import { HandoverHistorySection } from "@/components/admin/HandoverHistorySection";
+import { CurrentKeyholderCard } from "@/components/admin/CurrentKeyholderCard";
 
 export const Route = createFileRoute("/execom")({
   component: ExecomDashboard,
@@ -36,6 +39,7 @@ export const Route = createFileRoute("/execom")({
 const TABS = [
   { id: "overview", label: "Overview", icon: Activity },
   { id: "bookings", label: "Booking Requests", icon: Calendar },
+  { id: "handovers", label: "Handover History", icon: ArrowRightLeft },
   { id: "logs", label: "Member Logs", icon: FileText },
 ];
 
@@ -154,9 +158,11 @@ function ExecomDashboard() {
 
       <AnimatedSection className="flex flex-col gap-6">
         <CurrentSession />
+        <CurrentKeyholderCard />
         <main className="flex-1 min-w-0">
           {activeTab === "overview" && <OverviewSection />}
           {activeTab === "bookings" && <BookingsSection />}
+          {activeTab === "handovers" && <HandoverHistorySection />}
           {activeTab === "logs" && <LogsSection />}
         </main>
       </AnimatedSection>
