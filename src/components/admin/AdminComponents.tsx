@@ -64,6 +64,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { supabase } from "@/lib/supabase";
+import { LockerBatteryCard } from "@/components/admin/LockerBatteryCard";
 
 function formatKolkataTimestamp(iso: string | null | undefined): string {
   if (!iso) return "—";
@@ -591,6 +592,8 @@ export function OverviewSection({
           )}
         </CardContent>
       </Card>
+
+      <LockerBatteryCard />
 
       <div className="grid gap-4 md:grid-cols-4 lg:grid-cols-4">
         <Card
