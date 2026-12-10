@@ -18,6 +18,120 @@ function isValidTkmceEmail(email: string): boolean {
   return /^[^\s@]+@tkmce\.ac\.in$/i.test(email.trim());
 }
 
+function isValidEmail(email: unknown): email is string {
+  return typeof email === "string" && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+}
+
+async function resolveActiveKeyHolderEmail(
+  supabaseAdmin: ReturnType<typeof createClient>,
+): Promise<
+  | {
+      ok: true;
+      email: string;
+      name: string;
+      sessionId: string;
+      bookingId: string;
+    }
+  | {
+      ok: false;
+      error: string;
+      status: number;
+    }
+> {
+  const { data: activeSession, error: sessErr } = await supabaseAdmin
+    .from("key_sessions")
+    .select(
+      "id, booking_id, current_holder, holder_name, authentication_method, holder:profiles!current_holder(id, full_name, email), bookings(id, user_id, member_name, member_email, booker:profiles!user_id(id, full_name, email))",
+    )
+    .eq("status", "active")
+    .order("started_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (sessErr) {
+    return { ok: false, error: sessErr.message, status: 500 };
+  }
+
+  if (!activeSession) {
+    return { ok: false, error: "No active key session found.", status: 404 };
+  }
+
+  const booking = Array.isArray(activeSession.bookings)
+    ? activeSession.bookings[0]
+    : activeSession.bookings;
+
+  if (!activeSession.booking_id || !booking) {
+    return {
+      ok: false,
+      error: "No associated booking record found for the active key session.",
+      status: 404,
+    };
+  }
+
+  const holder = Array.isArray(activeSession.holder)
+    ? activeSession.holder[0]
+    : activeSession.holder;
+  const booker = Array.isArray(booking.booker) ? booking.booker[0] : booking.booker;
+
+  // If the key was handed over to a different member, resolve the current key holder's
+  // auth email so we never email the wrong member; otherwise resolve the booking owner's
+  // registered/login auth email first.
+  const isHandedOverToOther =
+    activeSession.authentication_method === "handover" &&
+    Boolean(activeSession.current_holder) &&
+    activeSession.current_holder !== booking.user_id;
+
+  const targetUserId: string | null = isHandedOverToOther
+    ? activeSession.current_holder
+    : (booking.user_id ?? activeSession.current_holder ?? null);
+
+  let resolvedEmail: string | null = null;
+
+  if (targetUserId) {
+    const { data: authData, error: authErr } = await supabaseAdmin.auth.admin.getUserById(
+      targetUserId,
+    );
+    if (!authErr && isValidEmail(authData?.user?.email)) {
+      resolvedEmail = authData.user.email.trim();
+    }
+  }
+
+  if (!resolvedEmail) {
+    const fallbackCandidates = isHandedOverToOther
+      ? [holder?.email]
+      : [booking.member_email, booker?.email, holder?.email];
+
+    for (const candidate of fallbackCandidates) {
+      if (isValidEmail(candidate)) {
+        resolvedEmail = candidate.trim();
+        break;
+      }
+    }
+  }
+
+  if (!resolvedEmail) {
+    return {
+      ok: false,
+      error: "Current key holder's email address is unavailable.",
+      status: 400,
+    };
+  }
+
+  const resolvedName =
+    (isHandedOverToOther
+      ? holder?.full_name || activeSession.holder_name
+      : booker?.full_name || booking.member_name || activeSession.holder_name || holder?.full_name) ||
+    resolvedEmail;
+
+  return {
+    ok: true,
+    email: resolvedEmail,
+    name: resolvedName,
+    sessionId: activeSession.id,
+    bookingId: booking.id,
+  };
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") {
     return new Response("ok", { headers: corsHeaders });
@@ -312,6 +426,23 @@ serve(async (req) => {
     }
 
     // =========================================================================
+    // ACTION: get_key_holder_email (Resolve registered email of active key holder)
+    // =========================================================================
+    if (action === "get_key_holder_email") {
+      const resolved = await resolveActiveKeyHolderEmail(supabaseAdmin);
+      if (!resolved.ok) {
+        return jsonResponse({ error: resolved.error }, resolved.status);
+      }
+      return jsonResponse({
+        success: true,
+        email: resolved.email,
+        name: resolved.name,
+        session_id: resolved.sessionId,
+        booking_id: resolved.bookingId,
+      });
+    }
+
+    // =========================================================================
     // ACTION: email_key_holder (Send email to current active key holder)
     // =========================================================================
     if (action === "email_key_holder") {
@@ -322,34 +453,13 @@ serve(async (req) => {
         return jsonResponse({ error: "Subject and message are required." }, 400);
       }
 
-      const { data: activeSession, error: sessErr } = await supabaseAdmin
-        .from("key_sessions")
-        .select("id, current_holder, holder_name, holder:profiles!current_holder(id, full_name, email)")
-        .eq("status", "active")
-        .order("started_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (sessErr) {
-        return jsonResponse({ error: sessErr.message }, 500);
+      const resolved = await resolveActiveKeyHolderEmail(supabaseAdmin);
+      if (!resolved.ok) {
+        return jsonResponse({ error: resolved.error }, resolved.status);
       }
 
-      if (!activeSession) {
-        return jsonResponse({ error: "There is no active key holder right now." }, 404);
-      }
-
-      const holder = Array.isArray(activeSession.holder)
-        ? activeSession.holder[0]
-        : activeSession.holder;
-      const recipientEmail = holder?.email;
-      const recipientName = holder?.full_name || activeSession.holder_name || recipientEmail;
-
-      if (!recipientEmail) {
-        return jsonResponse(
-          { error: "Current key holder does not have a registered email address." },
-          400,
-        );
-      }
+      const recipientEmail = resolved.email;
+      const recipientName = resolved.name;
 
       if (!gmailUser || !gmailAppPassword) {
         return jsonResponse(

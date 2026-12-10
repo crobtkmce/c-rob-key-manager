@@ -166,38 +166,26 @@ export function OverviewSection({
     }
     setOpeningGmail(true);
     try {
-      const { data: latestSession, error: sessErr } = await supabase
-        .from("key_sessions")
-        .select("id, current_holder, holder:profiles!current_holder(id, full_name, role, email)")
-        .eq("status", "active")
-        .order("started_at", { ascending: false })
-        .limit(1)
-        .maybeSingle();
+      const { data, error } = await supabase.functions.invoke("admin-user-management", {
+        body: { action: "get_key_holder_email" },
+      });
 
-      if (sessErr) {
-        throw new Error(sessErr.message || "Failed to retrieve active key session.");
+      if (error) {
+        let msg = error.message || "Failed to retrieve key holder email.";
+        try {
+          const ctx = await (error as { context?: { json?: () => Promise<{ error?: string }> } })
+            .context?.json?.();
+          if (ctx?.error) msg = ctx.error;
+        } catch {
+          // ignore
+        }
+        throw new Error(msg);
+      }
+      if (data?.error) {
+        throw new Error(data.error);
       }
 
-      if (!latestSession) {
-        toast.error("No active key holder found.");
-        return;
-      }
-
-      const holderObj = Array.isArray(latestSession.holder)
-        ? latestSession.holder[0]
-        : latestSession.holder;
-      let rawEmail: string | null = (holderObj as any)?.email ?? null;
-
-      if (!rawEmail && latestSession.current_holder) {
-        const { data: prof } = await supabase
-          .from("profiles")
-          .select("email")
-          .eq("id", latestSession.current_holder)
-          .maybeSingle();
-        rawEmail = prof?.email ?? null;
-      }
-
-      const trimmedEmail = typeof rawEmail === "string" ? rawEmail.trim() : "";
+      const trimmedEmail = typeof data?.email === "string" ? data.email.trim() : "";
       if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
         toast.error("Current key holder's email address is unavailable.");
         return;
@@ -208,8 +196,10 @@ export function OverviewSection({
       if (!opened) {
         toast.error("Popup was blocked by your browser. Please allow popups and try again.");
       }
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to open Gmail for current key holder.");
+    } catch (err: unknown) {
+      toast.error(
+        err instanceof Error ? err.message : "Failed to open Gmail for current key holder.",
+      );
     } finally {
       setOpeningGmail(false);
     }
@@ -226,7 +216,7 @@ export function OverviewSection({
       const { data, error } = await supabase
         .from("key_sessions")
         .select(
-          "*, holder:profiles!current_holder(id, full_name, role, email), bookings(id, start_time, duration_hours, user_id, booker:profiles!user_id(id, full_name, role), team_size)",
+          "*, holder:profiles!current_holder(id, full_name, role, email), bookings(id, start_time, duration_hours, user_id, member_email, booker:profiles!user_id(id, full_name, role), team_size)",
         )
         .eq("status", "active")
         .order("started_at", { ascending: false })
