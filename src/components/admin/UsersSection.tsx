@@ -24,7 +24,7 @@ import {
 } from "@/components/ui/table";
 import { useAuth } from "@/hooks/useAuth";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { Search, Trash2, UserPlus, ShieldAlert } from "lucide-react";
+import { Search, Trash2, UserPlus, ShieldAlert, Pencil } from "lucide-react";
 import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -45,11 +45,11 @@ async function extractFnError(error: any, fallback: string): Promise<string> {
 }
 
 function formatValidPhone(phone: unknown): string {
-  if (typeof phone !== "string") return "—";
+  if (typeof phone !== "string") return "Not Added";
   const trimmed = phone.trim();
-  if (!trimmed || trimmed.includes("@")) return "—";
+  if (!trimmed || trimmed.includes("@")) return "Not Added";
   const digits = trimmed.replace(/\D/g, "");
-  if (digits.length < 7) return "—";
+  if (digits.length < 7) return "Not Added";
   return trimmed;
 }
 
@@ -75,6 +75,14 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
     userName: string;
     currentRole: string;
   } | null>(null);
+  const [editContact, setEditContact] = useState<{
+    userId: string;
+    userName: string;
+    email: string;
+    hadExistingPhone: boolean;
+    phoneInput: string;
+  } | null>(null);
+  const [editContactError, setEditContactError] = useState("");
 
   if (role !== "admin") {
     return (
@@ -187,6 +195,39 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
     onError: (e: any) => toast.error(e.message),
   });
 
+  const updateContact = useMutation({
+    mutationFn: async () => {
+      if (!editContact) throw new Error("No user selected.");
+      const trimmed = editContact.phoneInput.trim();
+      if (trimmed === "") {
+        if (!editContact.hadExistingPhone) {
+          throw new Error("Please enter a valid 10-digit mobile number.");
+        }
+      } else if (!/^\d{10}$/.test(trimmed)) {
+        throw new Error("Mobile number must contain exactly 10 digits (0-9 only).");
+      }
+
+      const { data, error } = await supabase!.functions.invoke("admin-user-management", {
+        body: {
+          action: "update_contact",
+          target_user_id: editContact.userId,
+          phone: trimmed,
+        },
+      });
+      if (error) throw new Error(await extractFnError(error, "Failed to update contact"));
+      if (data?.error) throw new Error(data.error);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["admin_users"] });
+      queryClient.invalidateQueries({ queryKey: ["admin_activity_logs"] });
+      setEditContact(null);
+      setEditContactError("");
+      toast.success("Contact number updated");
+    },
+    onError: (e: any) => setEditContactError(e.message || "Failed to update contact"),
+  });
+
   const filteredUsers =
     users?.filter(
       (u: any) =>
@@ -265,8 +306,36 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
                           <div className="text-sm">{u.email || "�"}</div>
                         </TableCell>
                         <TableCell>
-                          <div className="text-sm text-muted-foreground">
-                            {formatValidPhone(u.phone)}
+                          <div className="flex items-center gap-2">
+                            <span
+                              className={
+                                formatValidPhone(u.phone) === "Not Added"
+                                  ? "text-xs text-muted-foreground italic"
+                                  : "text-sm text-muted-foreground"
+                              }
+                            >
+                              {formatValidPhone(u.phone)}
+                            </span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="h-7 px-2 text-xs text-primary hover:bg-primary/10"
+                              onClick={() => {
+                                const existing = formatValidPhone(u.phone);
+                                const hasExisting = existing !== "Not Added";
+                                setEditContactError("");
+                                setEditContact({
+                                  userId: u.id,
+                                  userName: u.full_name || u.email || "User",
+                                  email: u.email || "",
+                                  hadExistingPhone: hasExisting,
+                                  phoneInput: hasExisting ? existing.replace(/\D/g, "") : "",
+                                });
+                              }}
+                            >
+                              <Pencil className="size-3 mr-1" />
+                              Edit Contact
+                            </Button>
                           </div>
                         </TableCell>
                         <TableCell className="text-sm text-muted-foreground">
@@ -495,6 +564,67 @@ export function UsersSection({ filterRole, title }: { filterRole?: string; title
               disabled={deleteUser.isPending}
             >
               {deleteUser.isPending ? "Deleting..." : "Delete Permanently"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!editContact} onOpenChange={(open) => !open && setEditContact(null)}>
+        <DialogContent className="sm:max-w-md border-sidebar-border bg-card/95 backdrop-blur-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Pencil className="size-4 text-primary" />
+              Edit Contact
+            </DialogTitle>
+            <DialogDescription>
+              Update mobile number for <strong>{editContact?.userName}</strong>
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-3 py-3">
+            <div className="grid gap-1.5">
+              <Label htmlFor="edit-contact-phone">Mobile Number (10 digits)</Label>
+              <Input
+                id="edit-contact-phone"
+                type="tel"
+                inputMode="numeric"
+                maxLength={10}
+                placeholder="9876543210"
+                value={editContact?.phoneInput ?? ""}
+                onChange={(e) => {
+                  const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 10);
+                  setEditContact((prev) => (prev ? { ...prev, phoneInput: digitsOnly } : prev));
+                  if (editContactError) setEditContactError("");
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !updateContact.isPending) {
+                    updateContact.mutate();
+                  }
+                }}
+              />
+              {editContact?.hadExistingPhone && (
+                <p className="text-xs text-muted-foreground">
+                  Leave empty and save to clear the existing mobile number.
+                </p>
+              )}
+              {editContactError && <p className="text-sm text-destructive">{editContactError}</p>}
+            </div>
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => setEditContact(null)}
+              disabled={updateContact.isPending}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => updateContact.mutate()}
+              disabled={
+                updateContact.isPending ||
+                (!editContact?.hadExistingPhone && (editContact?.phoneInput.trim().length ?? 0) === 0)
+              }
+            >
+              {updateContact.isPending ? "Saving..." : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>

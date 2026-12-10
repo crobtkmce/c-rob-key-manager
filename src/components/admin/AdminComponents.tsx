@@ -773,6 +773,9 @@ export function OverviewSection({
 
 export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: string }) {
   const [statusFilter, setStatusFilter] = useState(defaultStatus);
+  useEffect(() => {
+    setStatusFilter(defaultStatus);
+  }, [defaultStatus]);
   const queryClient = useQueryClient();
   const [search, setSearch] = useState("");
   const { user, role } = useAuth();

@@ -53,10 +53,12 @@ export function AppShell({
   children,
   customSidebar,
   hideMobileNav,
+  headerActions,
 }: {
   children: ReactNode;
   customSidebar?: ReactNode;
   hideMobileNav?: boolean;
+  headerActions?: ReactNode;
 }) {
   const { profile, user, role, signOut } = useAuth();
   const navigate = useNavigate();
@@ -142,6 +144,7 @@ export function AppShell({
               </span>
               <span className="text-xs text-muted-foreground mt-1 leading-none">{user?.email}</span>
             </div>
+            {headerActions}
             <NotificationsPanel />
             <Button
               variant="outline"

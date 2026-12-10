@@ -637,6 +637,82 @@ serve(async (req) => {
       return jsonResponse({ success: true });
     }
 
+    // =========================================================================
+    // ACTION: update_contact (Admin-only mobile number add/edit/clear)
+    // =========================================================================
+    if (action === "update_contact") {
+      const targetUserId = typeof body.target_user_id === "string" ? body.target_user_id.trim() : "";
+      const rawPhone = typeof body.phone === "string" ? body.phone.trim() : "";
+
+      if (!targetUserId) {
+        return jsonResponse({ error: "Missing target_user_id." }, 400);
+      }
+
+      const { data: existingProfile, error: fetchErr } = await supabaseAdmin
+        .from("profiles")
+        .select("id, full_name, email, phone, role")
+        .eq("id", targetUserId)
+        .single();
+
+      if (fetchErr || !existingProfile) {
+        return jsonResponse({ error: "User profile not found." }, 404);
+      }
+
+      let nextPhone: string | null = null;
+      if (rawPhone === "") {
+        // Only allow empty if intentionally clearing an existing number
+        if (!existingProfile.phone || !existingProfile.phone.trim()) {
+          return jsonResponse({ error: "Please enter a valid 10-digit mobile number." }, 400);
+        }
+        nextPhone = null;
+      } else {
+        if (!/^\d{10}$/.test(rawPhone)) {
+          return jsonResponse(
+            { error: "Mobile number must contain exactly 10 digits (0-9 only)." },
+            400,
+          );
+        }
+        nextPhone = rawPhone;
+      }
+
+      const { data: updated, error: updErr } = await supabaseAdmin
+        .from("profiles")
+        .update({ phone: nextPhone })
+        .eq("id", targetUserId)
+        .select("id, full_name, email, phone, role, created_at")
+        .single();
+
+      if (updErr) {
+        return jsonResponse({ error: updErr.message || "Failed to update contact." }, 500);
+      }
+
+      const actionCat =
+        existingProfile.role === "admin"
+          ? "admin"
+          : existingProfile.role === "execom"
+            ? "execom"
+            : "member";
+
+      await supabaseAdmin.from("admin_activity_logs").insert({
+        admin_id: user.id,
+        admin_name: callerProfile.full_name,
+        admin_email: callerProfile.email,
+        admin_role: callerProfile.role,
+        action_category: actionCat,
+        action_type: "Contact Updated",
+        target_user_id: existingProfile.id,
+        target_name: existingProfile.full_name,
+        target_email: existingProfile.email,
+        target_record_id: existingProfile.id,
+        previous_value: existingProfile.phone || "Not Added",
+        new_value: nextPhone || "Not Added",
+        status: "success",
+        details: `Updated contact number for ${existingProfile.full_name || existingProfile.email}`,
+      });
+
+      return jsonResponse({ success: true, data: updated });
+    }
+
     return jsonResponse({ error: "Invalid action" }, 400);
   } catch (error: any) {
     console.error("admin-user-management error:", error);
