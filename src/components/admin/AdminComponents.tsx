@@ -997,8 +997,8 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
           <Table>
             <TableHeader>
               <TableRow>
-                <TableHead>Booking Details</TableHead>
                 <TableHead>Member</TableHead>
+                <TableHead>Booking Details</TableHead>
                 <TableHead>Type & Purpose</TableHead>
                 <TableHead>Status</TableHead>
                 {role !== "execom" && <TableHead className="min-w-[180px]">Actions</TableHead>}
@@ -1032,18 +1032,6 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
                   return (
                     <TableRow key={b.id}>
                       <TableCell>
-                        <div className="font-medium">{format(new Date(b.start_time), "PPP")}</div>
-                        <div className="text-xs text-muted-foreground">
-                          {format(new Date(b.start_time), "p")} ({b.duration_hours} hr)
-                        </div>
-                        <div className="text-[10px] text-muted-foreground/70 mt-1" title={b.id}>
-                          ID: {b.id.split("-")[0]}
-                        </div>
-                        <div className="text-[10px] text-muted-foreground/70">
-                          Created: {format(new Date(b.created_at), "MMM d, p")}
-                        </div>
-                      </TableCell>
-                      <TableCell>
                         <div className="text-sm font-medium flex flex-wrap items-center gap-1.5">
                           <span>{b.profiles?.full_name || b.member_name || "Deleted Member"}</span>
                           {!b.user_id && (
@@ -1060,6 +1048,18 @@ export function BookingsSection({ defaultStatus = "All" }: { defaultStatus?: str
                             Roll: {b.member_roll_number}
                           </div>
                         )}
+                      </TableCell>
+                      <TableCell>
+                        <div className="font-medium">{format(new Date(b.start_time), "PPP")}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {format(new Date(b.start_time), "p")} ({b.duration_hours} hr)
+                        </div>
+                        <div className="text-[10px] text-muted-foreground/70 mt-1" title={b.id}>
+                          ID: {b.id.split("-")[0]}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground/70">
+                          Created: {format(new Date(b.created_at), "MMM d, p")}
+                        </div>
                       </TableCell>
                       <TableCell>
                         <div className="capitalize font-medium text-sm">
