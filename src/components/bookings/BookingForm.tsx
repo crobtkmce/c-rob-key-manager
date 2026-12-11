@@ -325,6 +325,20 @@ export function BookingForm() {
       if (error) {
         throw new Error(error.message);
       }
+
+      if (data?.id) {
+        supabase.functions
+          .invoke("notify-admin-booking-request", {
+            body: {
+              booking_id: data.id,
+              origin_url: window.location.origin,
+            },
+          })
+          .catch((notifyErr) => {
+            console.warn("Failed to send admin booking notification:", notifyErr);
+          });
+      }
+
       return data;
     },
     onSuccess: () => {

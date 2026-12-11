@@ -448,3 +448,8 @@ entrypoint = "./functions/iot-gateway/index.ts"
 enabled = true
 verify_jwt = false
 entrypoint = "./functions/locker-device/index.ts"
+
+[functions.notify-admin-booking-request]
+enabled = true
+verify_jwt = false
+entrypoint = "./functions/notify-admin-booking-request/index.ts"
