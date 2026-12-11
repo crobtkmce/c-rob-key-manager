@@ -65,7 +65,7 @@ serve(async (req) => {
     // 3. Fetch booking with member profile and verify ownership
     const { data: booking, error: bookingErr } = await supabaseAdmin
       .from("bookings")
-      .select("*, profiles(full_name, email, roll_number)")
+      .select("*, profiles(*)")
       .eq("id", booking_id)
       .single();
 
