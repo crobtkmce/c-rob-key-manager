@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.7.1";
+import nodemailer from "npm:nodemailer@6.9.7";
 
 const DEFAULT_DEVICE_ID = "CROB_LOCKER_01";
 
@@ -141,7 +142,7 @@ serve(async (req) => {
     // 2. Verify registered, active device
     const { data: deviceRecord } = await supabaseAdmin
       .from("hardware_devices")
-      .select("device_id, is_active")
+      .select("device_id, is_active, low_battery_alert_sent_at")
       .eq("device_id", device_id)
       .maybeSingle();
 
@@ -187,6 +188,28 @@ serve(async (req) => {
         updateFields.firmware_version = payload.firmware_version.trim();
       }
 
+      const rawBatteryLevel = payload.battery_level;
+      const parsedBatteryLevel =
+        typeof rawBatteryLevel === "number" && Number.isFinite(rawBatteryLevel)
+          ? Math.max(0, Math.min(100, Math.round(rawBatteryLevel)))
+          : null;
+      const rawBatteryVoltage = payload.battery_voltage;
+      const parsedBatteryVoltage =
+        typeof rawBatteryVoltage === "number" && Number.isFinite(rawBatteryVoltage)
+          ? Number(rawBatteryVoltage.toFixed(2))
+          : null;
+
+      if (parsedBatteryLevel !== null) {
+        updateFields.battery_level = parsedBatteryLevel;
+        updateFields.battery_updated_at = nowIso;
+        if (parsedBatteryLevel >= 25 && deviceRecord.low_battery_alert_sent_at) {
+          updateFields.low_battery_alert_sent_at = null;
+        }
+      }
+      if (parsedBatteryVoltage !== null) {
+        updateFields.battery_voltage = parsedBatteryVoltage;
+      }
+
       const { error: updErr } = await supabaseAdmin
         .from("hardware_devices")
         .update(updateFields)
@@ -194,6 +217,59 @@ serve(async (req) => {
 
       if (updErr) {
         return jsonResponse({ error: updErr.message }, 500);
+      }
+
+      // Send low battery alert email to all admins if battery < 20% (6-hour cooldown)
+      if (parsedBatteryLevel !== null && parsedBatteryLevel < 20) {
+        const lastAlertMs = deviceRecord.low_battery_alert_sent_at
+          ? new Date(deviceRecord.low_battery_alert_sent_at).getTime()
+          : 0;
+        const sixHoursMs = 6 * 60 * 60 * 1000;
+        if (!lastAlertMs || Date.now() - lastAlertMs >= sixHoursMs) {
+          const gmailUser = Deno.env.get("GMAIL_USER");
+          const gmailAppPassword = Deno.env.get("GMAIL_APP_PASSWORD");
+          if (gmailUser && gmailAppPassword) {
+            const { data: admins } = await supabaseAdmin
+              .from("profiles")
+              .select("email")
+              .eq("role", "admin");
+            const adminEmails = (admins ?? [])
+              .map((a: { email?: string | null }) => a.email?.trim())
+              .filter((e): e is string => Boolean(e));
+
+            if (adminEmails.length > 0) {
+              try {
+                const transporter = nodemailer.createTransport({
+                  host: "smtp.gmail.com",
+                  port: 465,
+                  secure: true,
+                  auth: { user: gmailUser, pass: gmailAppPassword },
+                });
+                const voltageText =
+                  parsedBatteryVoltage !== null ? ` (${parsedBatteryVoltage.toFixed(2)}V)` : "";
+                await transporter.sendMail({
+                  from: `"C-ROB Smart Key Locker" <${gmailUser}>`,
+                  to: adminEmails,
+                  subject: `LOW BATTERY ALERT: ${device_id} at ${parsedBatteryLevel}%`,
+                  html: `
+                    <div style="font-family: Arial, sans-serif; max-width: 560px; color: #111827; line-height: 1.6;">
+                      <h2 style="color: #dc2626; margin: 0 0 12px;">Low Battery Alert</h2>
+                      <p>The C-ROB Smart Key Locker (<strong>${device_id}</strong>) battery is running low.</p>
+                      <p><strong>Battery Level:</strong> ${parsedBatteryLevel}%${voltageText}</p>
+                      <p>Please recharge or replace the battery soon to avoid locker downtime.</p>
+                    </div>
+                  `,
+                });
+                await supabaseAdmin
+                  .from("hardware_devices")
+                  .update({ low_battery_alert_sent_at: nowIso })
+                  .eq("device_id", device_id);
+              } catch (emailErr) {
+                console.error("Low battery alert email failed:", emailErr);
+              }
+            }
+          }
+        }
       }
 
       // Check if an active processing command has a cancellation request or priority enroll is pending

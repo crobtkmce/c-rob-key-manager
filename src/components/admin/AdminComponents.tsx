@@ -344,6 +344,21 @@ export function OverviewSection({
     },
   });
 
+  const { data: lockerDevice } = useQuery({
+    queryKey: ["admin_locker_device"],
+    queryFn: async () => {
+      if (!supabase) return null;
+      const { data, error } = await supabase
+        .from("hardware_devices")
+        .select("device_id, is_online, battery_level, battery_voltage, battery_updated_at, last_seen_at")
+        .eq("device_id", "CROB_LOCKER_01")
+        .maybeSingle();
+      if (error) return null;
+      return data;
+    },
+    refetchInterval: 15000,
+  });
+
   const { data: bookingsStats, isLoading: isLoadingBookings } = useQuery({
     queryKey: ["admin_bookings_stats"],
     staleTime: 5 * 60 * 1000,
@@ -718,14 +733,52 @@ export function OverviewSection({
           </CardContent>
         </Card>
 
-        <Card className="panel opacity-70 fade-up" style={{ animationDelay: "250ms" }}>
-          <CardHeader>
+        <Card className="panel fade-up" style={{ animationDelay: "250ms" }}>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle>Locker Status</CardTitle>
+            {lockerDevice && (
+              <Badge variant={lockerDevice.is_online ? "default" : "secondary"}>
+                {lockerDevice.is_online ? "Online" : "Offline"}
+              </Badge>
+            )}
           </CardHeader>
           <CardContent>
-            <p className="text-sm text-muted-foreground">
-              Locker tracking not initialized. Wait for IoT synchronization to populate locker data.
-            </p>
+            {!lockerDevice ? (
+              <p className="text-sm text-muted-foreground">
+                Locker tracking not initialized. Wait for IoT synchronization to populate locker data.
+              </p>
+            ) : (
+              <div className="space-y-3 text-sm">
+                <div className="flex justify-between items-center">
+                  <span className="text-muted-foreground">Battery Level</span>
+                  <span
+                    className={`font-semibold ${
+                      lockerDevice.battery_level != null && lockerDevice.battery_level < 20
+                        ? "text-destructive"
+                        : ""
+                    }`}
+                  >
+                    {lockerDevice.battery_level != null ? `${lockerDevice.battery_level}%` : "N/A"}
+                    {lockerDevice.battery_voltage != null
+                      ? ` (${Number(lockerDevice.battery_voltage).toFixed(2)}V)`
+                      : ""}
+                  </span>
+                </div>
+                {lockerDevice.battery_level != null && lockerDevice.battery_level < 20 && (
+                  <p className="text-xs text-destructive font-medium">
+                    Low battery! Please recharge or replace the battery.
+                  </p>
+                )}
+                <div className="flex justify-between items-center text-xs text-muted-foreground pt-1">
+                  <span>Last Seen</span>
+                  <span>
+                    {lockerDevice.last_seen_at
+                      ? formatKolkataTimestamp(lockerDevice.last_seen_at)
+                      : "N/A"}
+                  </span>
+                </div>
+              </div>
+            )}
           </CardContent>
         </Card>
       </div>
