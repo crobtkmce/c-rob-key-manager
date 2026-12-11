@@ -1404,16 +1404,19 @@ export function LockerStatusSection() {
     data: locker,
     isLoading,
     error,
-    refetch,
-    isRefetching,
   } = useQuery({
-    queryKey: ["admin_locker"],
+    queryKey: ["admin_locker_device"],
     queryFn: async () => {
       if (!supabase) throw new Error("No supabase");
-      const { data, error } = await supabase.from("lockers").select("*").limit(1).single();
+      const { data, error } = await supabase
+        .from("hardware_devices")
+        .select("device_id, device_state, is_online, battery_level, battery_voltage, battery_updated_at, last_seen_at")
+        .eq("device_id", "CROB_LOCKER_01")
+        .maybeSingle();
       if (error) throw error;
       return data;
     },
+    refetchInterval: 15000,
   });
 
   if (isLoading) {
@@ -1435,14 +1438,17 @@ export function LockerStatusSection() {
           </div>
           <h3 className="text-lg font-semibold">Locker data not available</h3>
           <p className="text-sm text-muted-foreground mt-2 max-w-md">
-            Waiting for IoT synchronization. The "lockers" table with fields (locker_state,
-            battery_percentage, battery_status, is_charging, iot_connection_status, last_updated) is
-            required.
+            Waiting for IoT synchronization from CROB_LOCKER_01.
           </p>
         </CardContent>
       </Card>
     );
   }
+
+  const isLowBattery = locker.battery_level != null && locker.battery_level < 20;
+  const batteryStatusText =
+    locker.battery_level == null ? "Unknown" : isLowBattery ? "Low (< 20%)" : "Normal";
+  const lastUpdated = locker.battery_updated_at || locker.last_seen_at;
 
   return (
     <Card className="panel max-w-md mx-auto fade-up">
@@ -1452,31 +1458,30 @@ export function LockerStatusSection() {
       <CardContent className="space-y-4">
         <div className="flex justify-between items-center border-b border-border/10 pb-2">
           <span className="text-sm text-muted-foreground">Locker State</span>
-          <Badge variant="outline">{locker.locker_state || "Unknown"}</Badge>
+          <Badge variant="outline">{locker.device_state || "Unknown"}</Badge>
         </div>
         <div className="flex justify-between items-center border-b border-border/10 pb-2">
-          <span className="text-sm text-muted-foreground">Backup Battery</span>
-          <span className="font-semibold">
-            {locker.battery_percentage != null ? `${locker.battery_percentage}%` : "N/A"}
+          <span className="text-sm text-muted-foreground">Battery Level</span>
+          <span className={`font-semibold ${isLowBattery ? "text-destructive" : ""}`}>
+            {locker.battery_level != null ? `${locker.battery_level}%` : "N/A"}
+            {locker.battery_voltage != null ? ` (${Number(locker.battery_voltage).toFixed(2)}V)` : ""}
           </span>
         </div>
         <div className="flex justify-between items-center border-b border-border/10 pb-2">
           <span className="text-sm text-muted-foreground">Battery Status</span>
-          <span>{locker.battery_status || "Unknown"}</span>
-        </div>
-        <div className="flex justify-between items-center border-b border-border/10 pb-2">
-          <span className="text-sm text-muted-foreground">Charging</span>
-          <span>{locker.is_charging ? "Yes" : "No"}</span>
+          <span className={isLowBattery ? "text-destructive font-medium" : ""}>
+            {batteryStatusText}
+          </span>
         </div>
         <div className="flex justify-between items-center border-b border-border/10 pb-2">
           <span className="text-sm text-muted-foreground">IoT Status</span>
-          <Badge variant={locker.iot_connection_status === "Connected" ? "default" : "secondary"}>
-            {locker.iot_connection_status || "Unknown"}
+          <Badge variant={locker.is_online ? "default" : "secondary"}>
+            {locker.is_online ? "Online" : "Offline"}
           </Badge>
         </div>
         <div className="flex justify-between items-center text-xs text-muted-foreground pt-2">
           <span>Last Updated</span>
-          <span>{locker.last_updated ? format(new Date(locker.last_updated), "PPpp") : "N/A"}</span>
+          <span>{lastUpdated ? format(new Date(lastUpdated), "PPpp") : "N/A"}</span>
         </div>
       </CardContent>
     </Card>
