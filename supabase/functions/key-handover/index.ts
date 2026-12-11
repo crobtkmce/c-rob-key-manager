@@ -37,10 +37,19 @@ async function computeSha256(message: string): Promise<string> {
     .join("");
 }
 
-function generateSecureOtp(): string {
-  const array = new Uint32Array(1);
-  crypto.getRandomValues(array);
-  return String(100000 + (array[0] % 900000));
+function generateSecureOtp(length = 6): string {
+  const digits: number[] = [];
+  const buffer = new Uint8Array(length * 2);
+  while (digits.length < length) {
+    crypto.getRandomValues(buffer);
+    for (let i = 0; i < buffer.length && digits.length < length; i++) {
+      // 252 is the highest multiple of 9 <= 255; discard >= 252 to avoid modulo bias
+      if (buffer[i] < 252) {
+        digits.push((buffer[i] % 9) + 1);
+      }
+    }
+  }
+  return digits.join("");
 }
 
 function isValidTkmceEmail(email: string): boolean {
