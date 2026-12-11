@@ -32,7 +32,6 @@ import {
 } from "@/components/admin/AdminComponents";
 import { FingerprintsSection } from "@/components/admin/FingerprintsSection";
 import { HandoverHistorySection } from "@/components/admin/HandoverHistorySection";
-import { AdminPendingBookingsBell } from "@/components/admin/AdminPendingBookingsBell";
 
 export const Route = createFileRoute("/admin")({
   component: AdminDashboard,
@@ -148,13 +147,7 @@ function AdminDashboard() {
   );
 
   return (
-    <AppShell
-      customSidebar={customSidebar}
-      hideMobileNav={true}
-      headerActions={
-        <AdminPendingBookingsBell onClick={() => handleNavigate("bookings", "Pending")} />
-      }
-    >
+    <AppShell customSidebar={customSidebar} hideMobileNav={true}>
       <div className="flex gap-2 overflow-x-auto border-b border-border/50 pb-2 mb-6 md:hidden custom-scrollbar">
         {TABS.map((tab) => {
           const Icon = tab.icon;
