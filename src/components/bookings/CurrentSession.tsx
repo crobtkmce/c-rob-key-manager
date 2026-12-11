@@ -107,6 +107,9 @@ export function CurrentSession() {
 
   // Handover Mutations
   const [handoverEmail, setHandoverEmail] = useState("");
+  const [handoverOtp, setHandoverOtp] = useState("");
+  const [handoverStep, setHandoverStep] = useState<"email" | "otp">("email");
+  const [activeHandoverId, setActiveHandoverId] = useState<string | null>(null);
   const [isHandoverOpen, setIsHandoverOpen] = useState(false);
   const [handoverError, setHandoverError] = useState("");
   const [sentConfirmation, setSentConfirmation] = useState<string | null>(null);
@@ -151,14 +154,66 @@ export function CurrentSession() {
         throw new Error(data.error);
       }
 
-      return { targetEmail };
+      return { targetEmail, handoverId: data?.data?.id as string | undefined };
     },
-    onSuccess: ({ targetEmail }) => {
+    onSuccess: ({ targetEmail, handoverId }) => {
+      setHandoverError("");
+      setHandoverOtp("");
+      setActiveHandoverId(handoverId ?? null);
+      setHandoverStep("otp");
+      setSentConfirmation(targetEmail);
+      toast.success(`Handover OTP sent to ${targetEmail}`);
+      queryClient.invalidateQueries({ queryKey: ["handovers", user?.id] });
+      queryClient.invalidateQueries({ queryKey: ["held_session", user?.id] });
+      queryClient.invalidateQueries({ queryKey: ["admin_current_session"] });
+      queryClient.invalidateQueries({ queryKey: ["global_key_status"] });
+    },
+    onError: (e: any) => setHandoverError(e.message),
+  });
+
+  const verifyHandoverOtp = useMutation({
+    mutationFn: async () => {
+      const targetHandoverId = activeHandoverId || pendingHandover?.id;
+      const trimmedOtp = handoverOtp.trim();
+      if (!targetHandoverId) {
+        throw new Error("No active handover request found.");
+      }
+      if (!/^[1-9]{6}$/.test(trimmedOtp)) {
+        throw new Error("Please enter the valid 6-digit OTP (digits 1-9).");
+      }
+
+      const { data, error } = await supabase!.functions.invoke("key-handover", {
+        body: {
+          action: "verify_otp",
+          handover_id: targetHandoverId,
+          otp: trimmedOtp,
+        },
+      });
+
+      if (error) {
+        let msg = error.message || "Failed to verify OTP";
+        try {
+          const ctx = await (error as any).context?.json?.();
+          if (ctx?.error) msg = ctx.error;
+        } catch {
+          // ignore parse error
+        }
+        throw new Error(msg);
+      }
+      if (data?.error) {
+        throw new Error(data.error);
+      }
+      return data;
+    },
+    onSuccess: () => {
       setIsHandoverOpen(false);
       setHandoverEmail("");
+      setHandoverOtp("");
+      setHandoverStep("email");
+      setActiveHandoverId(null);
       setHandoverError("");
-      setSentConfirmation(targetEmail);
-      toast.success(`Handover OTP and verification link sent to ${targetEmail}`);
+      setSentConfirmation(null);
+      toast.success("Key handed over successfully!");
       queryClient.invalidateQueries({ queryKey: ["handovers", user?.id] });
       queryClient.invalidateQueries({ queryKey: ["held_session", user?.id] });
       queryClient.invalidateQueries({ queryKey: ["admin_current_session"] });
@@ -313,8 +368,23 @@ export function CurrentSession() {
                   {pendingHandover && pendingHandover.from_user_id === user?.id ? (
                     <div className="flex items-center gap-2 bg-background/50 rounded-md p-1.5 border">
                       <span className="text-xs font-medium">
-                        OTP sent to {(pendingHandover.to_profile as any)?.full_name || pendingHandover.to_email} — awaiting verification...
+                        OTP sent to {(pendingHandover.to_profile as any)?.full_name || pendingHandover.to_email}
                       </span>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="h-6 text-xs"
+                        onClick={() => {
+                          setHandoverError("");
+                          setHandoverOtp("");
+                          setActiveHandoverId(pendingHandover.id);
+                          setHandoverEmail(pendingHandover.to_email || "");
+                          setHandoverStep("otp");
+                          setIsHandoverOpen(true);
+                        }}
+                      >
+                        Enter OTP
+                      </Button>
                       <Button
                         variant="ghost"
                         size="sm"
@@ -338,11 +408,14 @@ export function CurrentSession() {
                       className="bg-background/50 border-green-500/30 hover:bg-green-500/20"
                       onClick={() => {
                         setHandoverError("");
+                        setHandoverOtp("");
+                        setHandoverStep("email");
+                        setActiveHandoverId(null);
                         setIsHandoverOpen(true);
                       }}
                     >
                       <ArrowRightLeft className="mr-2 size-4" />
-                      Handover Session
+                      Handover
                     </Button>
                   )}
                 </AlertDescription>
@@ -395,42 +468,75 @@ export function CurrentSession() {
       <Dialog open={isHandoverOpen} onOpenChange={setIsHandoverOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Handover Session</DialogTitle>
+            <DialogTitle>
+              {handoverStep === "email" ? "Handover Key" : "Enter Handover OTP"}
+            </DialogTitle>
             <DialogDescription>
-              Enter the TKMCE email address of the registered user who will receive the key. They will receive an OTP and verification link valid for 10 minutes.
+              {handoverStep === "email"
+                ? "Enter the @tkmce.ac.in email address of the member receiving the key."
+                : `An OTP has been sent to ${handoverEmail || pendingHandover?.to_email || "the recipient"}. Ask them for the 6-digit OTP and enter it below to complete the handover.`}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
-            <div className="grid gap-2">
-              <Label htmlFor="email">Recipient's TKMCE Email</Label>
-              <Input
-                id="email"
-                type="email"
-                placeholder="studentname@tkmce.ac.in"
-                value={handoverEmail}
-                onChange={(e) => {
-                  setHandoverEmail(e.target.value);
-                  if (handoverError) setHandoverError("");
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !initiateHandover.isPending) {
-                    initiateHandover.mutate();
-                  }
-                }}
-              />
-              <p className="text-xs text-muted-foreground">
-                Must be a registered @tkmce.ac.in user. Ownership transfers only after they verify the OTP.
-              </p>
-            </div>
+            {handoverStep === "email" ? (
+              <div className="grid gap-2">
+                <Label htmlFor="email">Recipient&apos;s TKMCE Email</Label>
+                <Input
+                  id="email"
+                  type="email"
+                  placeholder="studentname@tkmce.ac.in"
+                  value={handoverEmail}
+                  onChange={(e) => {
+                    setHandoverEmail(e.target.value);
+                    if (handoverError) setHandoverError("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !initiateHandover.isPending) {
+                      initiateHandover.mutate();
+                    }
+                  }}
+                />
+                <p className="text-xs text-muted-foreground">
+                  Must be a @tkmce.ac.in email address.
+                </p>
+              </div>
+            ) : (
+              <div className="grid gap-2">
+                <Label htmlFor="handover-otp">6-Digit OTP</Label>
+                <Input
+                  id="handover-otp"
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  placeholder="Enter 6-digit OTP"
+                  value={handoverOtp}
+                  onChange={(e) => {
+                    setHandoverOtp(e.target.value.replace(/\D/g, "").slice(0, 6));
+                    if (handoverError) setHandoverError("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !verifyHandoverOtp.isPending) {
+                      verifyHandoverOtp.mutate();
+                    }
+                  }}
+                />
+              </div>
+            )}
             {handoverError && <p className="text-sm text-destructive">{handoverError}</p>}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsHandoverOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={() => initiateHandover.mutate()} disabled={initiateHandover.isPending}>
-              {initiateHandover.isPending ? "Sending OTP..." : "Send Handover Request"}
-            </Button>
+            {handoverStep === "email" ? (
+              <Button onClick={() => initiateHandover.mutate()} disabled={initiateHandover.isPending}>
+                {initiateHandover.isPending ? "Sending OTP..." : "Send OTP"}
+              </Button>
+            ) : (
+              <Button onClick={() => verifyHandoverOtp.mutate()} disabled={verifyHandoverOtp.isPending}>
+                {verifyHandoverOtp.isPending ? "Verifying..." : "Complete Handover"}
+              </Button>
+            )}
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -169,11 +169,38 @@ serve(async (req) => {
         .from("profiles")
         .select("id, email, full_name, role")
         .ilike("email", normalizedEmail)
-        .single();
+        .maybeSingle();
 
       if (targetErr || !targetProfile) {
+        if (transporter) {
+          try {
+            await transporter.sendMail({
+              from: `"C-ROB Smart Key Locker" <${gmailUser}>`,
+              to: normalizedEmail,
+              subject: "create an account in crob",
+              text: `mone ee website il poyi oru pravishyam mail vech login cheyyu... ennale key handover cheyyan pettu\n\n${siteUrl}`,
+              html: `
+                <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #111827; line-height: 1.6;">
+                  <p>mone ee website il poyi oru pravishyam mail vech login cheyyu... ennale key handover cheyyan pettu</p>
+                  <p style="margin: 20px 0;">
+                    <a href="${siteUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; padding: 10px 18px; border-radius: 6px; font-weight: 600;">
+                      Open C-ROB Key Locker
+                    </a>
+                  </p>
+                  <p style="font-size: 13px; color: #4b5563;">Website link: <a href="${siteUrl}">${siteUrl}</a></p>
+                </div>
+              `,
+            });
+          } catch (emailErr) {
+            console.error("Non-member invite email failed:", emailErr);
+          }
+        }
         return jsonResponse(
-          { error: "Recipient must be a registered C-ROB user with a @tkmce.ac.in account." },
+          {
+            success: false,
+            not_a_member: true,
+            error: `Account not found. An email has been sent to ${normalizedEmail} asking them to log in to C-ROB first.`,
+          },
           404,
         );
       }
@@ -251,43 +278,34 @@ serve(async (req) => {
         );
       }
 
-      const verifyUrl = `${siteUrl}/handover-verify?id=${insertData.id}`;
-      const formattedExpiry = expiresAtDate.toLocaleTimeString("en-US", {
-        timeZone: "Asia/Kolkata",
-        hour: "2-digit",
-        minute: "2-digit",
-        timeZoneName: "short",
-      });
+      const slotEndTimeText = booking?.start_time
+        ? new Date(
+            new Date(booking.start_time).getTime() + (Number(booking.duration_hours) || 1) * 3600000,
+          ).toLocaleTimeString("en-IN", {
+            timeZone: "Asia/Kolkata",
+            hour: "2-digit",
+            minute: "2-digit",
+            hour12: true,
+          })
+        : "your slot end time";
 
-      // 6. Send email with OTP and verification link
+      // 6. Send email with OTP
       let emailSent = false;
       if (transporter) {
         try {
           await transporter.sendMail({
             from: `"C-ROB Smart Key Locker" <${gmailUser}>`,
             to: toEmail,
-            subject: "Key Handover Request – C-ROB Smart Key Locker",
-            text: `Hello ${targetProfile.full_name || ""},\n\n${fromName} wants to transfer the key-holding session to you.\n\nTo accept this handover:\n\nOTP: ${generatedOtp}\n\nVerify your handover using the following link:\n${verifyUrl}\n\nThis OTP is valid for 10 minutes (until ${formattedExpiry}).\n\nNote: After verifying the OTP, please physically collect the key from ${fromName}.\n\nIf you did not expect this request, you can ignore this email.\n\nC-ROB Smart Key Locker`,
+            subject: "Handover Request",
+            text: `${fromName} has requested key handover to you. OTP paranju kodtha key inte responsibility ninak aanu. ${slotEndTimeText} aavumbo key thirich locker il vekkane \n\nkey kalayathe sookshichone.... alengi scn aavm 💀\nenn ninte swantham, \n Team CROB TKMCE\n\nYour 6-digit OTP: ${generatedOtp}`,
             html: `
-              <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #111827;">
-                <h2 style="color: #0f172a;">Key Handover Request – C-ROB Smart Key Locker</h2>
-                <p>Hello ${targetProfile.full_name || ""},</p>
-                <p><strong>${fromName}</strong> wants to transfer the active key-holding session to you.</p>
+              <div style="font-family: Arial, sans-serif; max-width: 560px; margin: 0 auto; color: #111827; line-height: 1.6;">
+                <p>${fromName} has requested key handover to you. OTP paranju kodtha key inte responsibility ninak aanu. <strong>${slotEndTimeText}</strong> aavumbo key thirich locker il vekkane</p>
+                <p>key kalayathe sookshichone.... alengi scn aavm 💀<br/>enn ninte swantham,<br/>Team CROB TKMCE</p>
                 <div style="background: #f3f4f6; border-radius: 8px; padding: 16px; margin: 20px 0; text-align: center;">
-                  <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #6b7280;">Your Handover OTP</div>
+                  <div style="font-size: 12px; text-transform: uppercase; letter-spacing: 0.08em; color: #6b7280;">Your 6-Digit Handover OTP</div>
                   <div style="font-size: 32px; font-weight: 700; letter-spacing: 0.2em; color: #111827; margin-top: 6px;">${generatedOtp}</div>
                 </div>
-                <p>Verify your handover using the following link:</p>
-                <p style="margin: 20px 0;">
-                  <a href="${verifyUrl}" style="display: inline-block; background: #2563eb; color: #ffffff; text-decoration: none; padding: 12px 20px; border-radius: 6px; font-weight: 600;">
-                    Verify Handover Request
-                  </a>
-                </p>
-                <p style="font-size: 13px; color: #4b5563;">Or copy this URL: <a href="${verifyUrl}">${verifyUrl}</a></p>
-                <p style="font-size: 13px; color: #4b5563;">This OTP is valid for a limited period (10 minutes, until <strong>${formattedExpiry}</strong>).</p>
-                <p style="font-size: 13px; color: #4b5563;">If you did not expect this request, you can ignore this email.</p>
-                <hr style="border: none; border-top: 1px solid #e5e7eb; margin: 20px 0;" />
-                <p style="font-size: 12px; color: #6b7280;">C-ROB Smart Key Locker</p>
               </div>
             `,
           });
@@ -410,6 +428,19 @@ serve(async (req) => {
         return jsonResponse({ error: "Please enter a valid 6-digit OTP.", code: "INVALID_FORMAT" }, 400);
       }
 
+      const { data: handoverRow, error: handRowErr } = await supabaseAdmin
+        .from("handovers")
+        .select("id, from_user_id, to_user_id, to_email")
+        .eq("id", handover_id)
+        .single();
+
+      if (handRowErr || !handoverRow) {
+        return jsonResponse({ error: "Handover request not found." }, 404);
+      }
+      if (handoverRow.from_user_id !== user.id && handoverRow.to_user_id !== user.id) {
+        return jsonResponse({ error: "You are not authorized to verify this handover." }, 403);
+      }
+
       const otpHmac = await computeHmacSha256(otpHmacSecret, trimmedOtp);
       const otpLegacy = await computeSha256(trimmedOtp);
 
@@ -417,8 +448,8 @@ serve(async (req) => {
         "verify_and_complete_handover",
         {
           p_handover_id: handover_id,
-          p_user_id: user.id,
-          p_user_email: user.email ?? "",
+          p_user_id: handoverRow.to_user_id,
+          p_user_email: handoverRow.to_email ?? "",
           p_otp_hash: otpHmac,
           p_legacy_hash: otpLegacy,
         },
