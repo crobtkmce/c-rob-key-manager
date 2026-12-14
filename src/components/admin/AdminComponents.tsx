@@ -733,7 +733,7 @@ export function OverviewSection({
           </CardContent>
         </Card>
 
-        <Card className="panel fade-up" style={{ animationDelay: "250ms" }}>
+        <Card className="panel fade-up flex flex-col" style={{ animationDelay: "250ms" }}>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle>Locker Status</CardTitle>
             {lockerDevice && (
@@ -742,42 +742,110 @@ export function OverviewSection({
               </Badge>
             )}
           </CardHeader>
-          <CardContent>
+          <CardContent className="flex-1 flex flex-col">
             {!lockerDevice ? (
               <p className="text-sm text-muted-foreground">
                 Locker tracking not initialized. Wait for IoT synchronization to populate locker data.
               </p>
             ) : (
-              <div className="space-y-3 text-sm">
-                <div className="flex justify-between items-center">
-                  <span className="text-muted-foreground">Battery Level</span>
-                  <span
-                    className={`font-semibold ${
-                      lockerDevice.battery_level != null && lockerDevice.battery_level < 20
-                        ? "text-destructive"
-                        : ""
-                    }`}
-                  >
-                    {lockerDevice.battery_level != null ? `${lockerDevice.battery_level}%` : "N/A"}
-                    {lockerDevice.battery_voltage != null
-                      ? ` (${Number(lockerDevice.battery_voltage).toFixed(2)}V)`
-                      : ""}
-                  </span>
+              <>
+                <div className="space-y-3 text-sm">
+                  <div className="flex justify-between items-center">
+                    <span className="text-muted-foreground">Battery Level</span>
+                    <span
+                      className={`font-semibold ${
+                        lockerDevice.battery_level != null && lockerDevice.battery_level < 20
+                          ? "text-destructive"
+                          : ""
+                      }`}
+                    >
+                      {lockerDevice.battery_level != null ? `${lockerDevice.battery_level}%` : "N/A"}
+                      {lockerDevice.battery_voltage != null
+                        ? ` (${Number(lockerDevice.battery_voltage).toFixed(2)}V)`
+                        : ""}
+                    </span>
+                  </div>
+                  {lockerDevice.battery_level != null && lockerDevice.battery_level < 20 && (
+                    <p className="text-xs text-destructive font-medium">
+                      Low battery! Please recharge or replace the battery.
+                    </p>
+                  )}
+                  <div className="flex justify-between items-center text-xs text-muted-foreground pt-1">
+                    <span>Last Seen</span>
+                    <span>
+                      {lockerDevice.last_seen_at
+                        ? formatKolkataTimestamp(lockerDevice.last_seen_at)
+                        : "N/A"}
+                    </span>
+                  </div>
                 </div>
-                {lockerDevice.battery_level != null && lockerDevice.battery_level < 20 && (
-                  <p className="text-xs text-destructive font-medium">
-                    Low battery! Please recharge or replace the battery.
-                  </p>
-                )}
-                <div className="flex justify-between items-center text-xs text-muted-foreground pt-1">
-                  <span>Last Seen</span>
-                  <span>
-                    {lockerDevice.last_seen_at
-                      ? formatKolkataTimestamp(lockerDevice.last_seen_at)
-                      : "N/A"}
-                  </span>
-                </div>
-              </div>
+
+                {(() => {
+                  const hasBatteryData = lockerDevice.battery_level != null;
+                  const batteryLevel = hasBatteryData
+                    ? Math.max(0, Math.min(100, Number(lockerDevice.battery_level)))
+                    : 0;
+                  const fillColorClass = !hasBatteryData
+                    ? ""
+                    : batteryLevel >= 50
+                      ? "bg-emerald-500"
+                      : batteryLevel >= 20
+                        ? "bg-amber-500"
+                        : "bg-red-500";
+
+                  return (
+                    <div className="flex-1 flex flex-col items-center justify-center pt-5 pb-2 min-h-[110px]">
+                      <div
+                        className="flex items-center"
+                        role="img"
+                        aria-label={
+                          hasBatteryData
+                            ? `Battery level ${batteryLevel}%${!lockerDevice.is_online ? " (Last recorded level)" : ""}`
+                            : "Battery level: No data"
+                        }
+                      >
+                        <div
+                          className={`relative w-44 sm:w-48 h-16 rounded-xl border-2 p-1 bg-muted/20 dark:bg-muted/10 transition-colors duration-500 ${
+                            hasBatteryData
+                              ? "border-border/70 dark:border-white/25"
+                              : "border-muted-foreground/40"
+                          }`}
+                        >
+                          <div className="relative w-full h-full rounded-lg overflow-hidden bg-muted/30 dark:bg-muted/20 flex items-center justify-center">
+                            {hasBatteryData && (
+                              <div
+                                className={`absolute inset-y-0 left-0 rounded-md transition-all duration-500 ease-out ${fillColorClass}`}
+                                style={{ width: `${batteryLevel}%` }}
+                              />
+                            )}
+                            <span
+                              className={`relative z-10 font-bold tracking-tight select-none ${
+                                hasBatteryData
+                                  ? "text-lg text-foreground drop-shadow-[0_1px_1px_rgba(0,0,0,0.35)] dark:drop-shadow-[0_1px_2px_rgba(0,0,0,0.8)]"
+                                  : "text-sm text-muted-foreground"
+                              }`}
+                            >
+                              {hasBatteryData ? `${batteryLevel}%` : "No data"}
+                            </span>
+                          </div>
+                        </div>
+                        <div
+                          className={`w-2 h-7 rounded-r-md ml-0.5 shrink-0 transition-colors duration-500 ${
+                            hasBatteryData
+                              ? "bg-border/80 dark:bg-white/30"
+                              : "bg-muted-foreground/40"
+                          }`}
+                        />
+                      </div>
+                      {hasBatteryData && !lockerDevice.is_online && (
+                        <span className="mt-2 text-[11px] text-muted-foreground">
+                          Last recorded level
+                        </span>
+                      )}
+                    </div>
+                  );
+                })()}
+              </>
             )}
           </CardContent>
         </Card>
