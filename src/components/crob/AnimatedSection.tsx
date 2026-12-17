@@ -69,7 +69,7 @@ export function AnimatedSection({
     <div
       ref={ref}
       className={cn(
-        "transition-all duration-700 ease-out",
+        "transition-[opacity,transform] duration-250 ease-out",
         isVisible ? styles.visible : styles.hidden,
         className,
       )}
