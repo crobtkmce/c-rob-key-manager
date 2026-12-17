@@ -1,6 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { CalendarClock, Loader2, Calendar as CalendarIcon, Clock, User, Users } from "lucide-react";
+import { Link } from "@tanstack/react-router";
+import { BookOpen, CalendarClock, Loader2, Calendar as CalendarIcon, Clock, User, Users } from "lucide-react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -406,12 +407,25 @@ export function BookingForm() {
 
   return (
     <Card className="panel">
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <CalendarClock className="size-5 text-primary" />
-          Book Key
-        </CardTitle>
-        <CardDescription>Reserve the C-ROB lab key for your slot.</CardDescription>
+      <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="space-y-1.5">
+          <CardTitle className="flex items-center gap-2">
+            <CalendarClock className="size-5 text-primary" />
+            Book Key
+          </CardTitle>
+          <CardDescription>Reserve the C-ROB lab key for your slot.</CardDescription>
+        </div>
+        <Button
+          asChild
+          variant="outline"
+          size="sm"
+          className="w-full sm:w-auto shrink-0 gap-2 border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 hover:border-primary/60 hover:text-primary"
+        >
+          <Link to="/guidelines">
+            <BookOpen className="size-4" />
+            View Guidelines
+          </Link>
+        </Button>
       </CardHeader>
       <CardContent>
         <Form {...form}>
