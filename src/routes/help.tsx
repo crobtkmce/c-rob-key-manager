@@ -20,12 +20,11 @@ function HelpPage() {
           <Card className="panel glow-subtle border-border/50 bg-card/60">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <PhoneCall className="size-5 text-primary" /> Admin 1
+                <PhoneCall className="size-5 text-primary" /> JINU V
               </CardTitle>
               <CardDescription>CHAIR PERSON</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
-              <p className="text-sm font-medium">Name: JINU V</p>
               <a
                 href="tel:+916235671139"
                 className="text-sm text-primary hover:underline block"
@@ -38,12 +37,11 @@ function HelpPage() {
           <Card className="panel glow-subtle border-border/50 bg-card/60">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <PhoneCall className="size-5 text-primary" /> Admin 2
+                <PhoneCall className="size-5 text-primary" /> SHAHUL
               </CardTitle>
               <CardDescription>VICE CHAIR</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
-              <p className="text-sm font-medium">Name: SHAHUL</p>
               <a
                 href="tel:+916235671139"
                 className="text-sm text-primary hover:underline block"
