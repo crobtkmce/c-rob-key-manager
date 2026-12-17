@@ -22,15 +22,15 @@ function HelpPage() {
               <CardTitle className="flex items-center gap-2">
                 <PhoneCall className="size-5 text-primary" /> Admin 1
               </CardTitle>
-              <CardDescription>Primary Contact</CardDescription>
+              <CardDescription>CHAIR PERSON</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
-              <p className="text-sm font-medium">Name: [ADMIN 1 NAME]</p>
+              <p className="text-sm font-medium">Name: JINU V</p>
               <a
-                href="tel:[ADMIN 1 MOBILE NUMBER]"
+                href="tel:+916235671139"
                 className="text-sm text-primary hover:underline block"
               >
-                Mobile: [ADMIN 1 MOBILE NUMBER]
+                Mobile: +91 62356 71139
               </a>
             </CardContent>
           </Card>
@@ -40,15 +40,15 @@ function HelpPage() {
               <CardTitle className="flex items-center gap-2">
                 <PhoneCall className="size-5 text-primary" /> Admin 2
               </CardTitle>
-              <CardDescription>Secondary Contact</CardDescription>
+              <CardDescription>VICE CHAIR</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2">
-              <p className="text-sm font-medium">Name: [ADMIN 2 NAME]</p>
+              <p className="text-sm font-medium">Name: SHAHUL</p>
               <a
-                href="tel:[ADMIN 2 MOBILE NUMBER]"
+                href="tel:+916235671139"
                 className="text-sm text-primary hover:underline block"
               >
-                Mobile: [ADMIN 2 MOBILE NUMBER]
+                Mobile: +91 62356 71139
               </a>
             </CardContent>
           </Card>
